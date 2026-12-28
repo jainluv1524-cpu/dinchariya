@@ -205,15 +205,17 @@ export function App() {
   };
 
   // Subject CRUD
-  const handleAddSubject = async (subject: Omit<Subject, 'id'>) => {
+  const handleAddSubject = async (subject: Omit<Subject, 'id'>): Promise<Subject | null> => {
     try {
       const res = await api.addSubject(subject);
       setDashboard((prev) =>
         prev ? { ...prev, subjects: [...prev.subjects, res.subject] } : prev
       );
       showToast(`${res.subject.code} added to your register`);
+      return res.subject;
     } catch (err) {
       refreshAfterError(err);
+      return null;
     }
   };
 
@@ -253,44 +255,54 @@ export function App() {
     }
   };
 
-  // Timetable CRUD
-  const handleSetCell = async (day: DayOfWeek, slotId: string, subjectId: string | null) => {
+  // Day-wise Timetable CRUD
+  const handleAddDayClass = async (payload: {
+    day: DayOfWeek;
+    subjectId: string;
+    start: string;
+    end: string;
+  }) => {
     try {
-      const res = await api.setTimetableCell(day, slotId, subjectId);
+      const res = await api.addDayClass(payload);
       setDashboard(res);
+      showToast(`Class added to ${payload.day}`);
     } catch (err) {
       refreshAfterError(err);
     }
   };
 
-  const handleAddSlot = async (start: string, end: string) => {
-    try {
-      const res = await api.addTimeSlot(start, end);
-      setDashboard(res);
-      showToast('Time slot added');
-    } catch (err) {
-      refreshAfterError(err);
-    }
-  };
-
-  const handleGenerateSlots = async (
-    slots: { start: string; end: string }[],
-    replaceExisting: boolean
+  const handleUpdateDayClass = async (
+    entryId: string,
+    payload: { day: DayOfWeek; subjectId: string; start: string; end: string }
   ) => {
     try {
-      const res = await api.generateTimeSlots(slots, replaceExisting);
+      const res = await api.updateDayClass(entryId, payload);
       setDashboard(res);
-      showToast(`Created ${slots.length} time slot${slots.length === 1 ? '' : 's'}`);
+      showToast('Class updated');
     } catch (err) {
       refreshAfterError(err);
     }
   };
 
-  const handleDeleteSlot = async (slotId: string) => {
+  const handleDeleteDayClass = async (entryId: string) => {
     try {
-      const res = await api.deleteTimeSlot(slotId);
+      const res = await api.deleteDayClass(entryId);
       setDashboard(res);
-      showToast('Time slot removed');
+      showToast('Class removed');
+    } catch (err) {
+      refreshAfterError(err);
+    }
+  };
+
+  const handleCopyDayClasses = async (
+    sourceDay: DayOfWeek,
+    targetDays: DayOfWeek[],
+    replace: boolean
+  ) => {
+    try {
+      const res = await api.copyDayClasses(sourceDay, targetDays, replace);
+      setDashboard(res);
+      showToast(`Copied ${sourceDay} to ${targetDays.join(', ')}`);
     } catch (err) {
       refreshAfterError(err);
     }
@@ -500,10 +512,11 @@ export function App() {
             timeSlots={state.timeSlots}
             timetable={state.timetable}
             geminiApiKey={geminiApiKey}
-            onSetCell={handleSetCell}
-            onAddSlot={handleAddSlot}
-            onGenerateSlots={handleGenerateSlots}
-            onDeleteSlot={handleDeleteSlot}
+            onAddDayClass={handleAddDayClass}
+            onUpdateDayClass={handleUpdateDayClass}
+            onDeleteDayClass={handleDeleteDayClass}
+            onCopyDayClasses={handleCopyDayClasses}
+            onAddSubjectQuick={handleAddSubject}
             onBulkImport={handleBulkImport}
             onOpenSettings={() => setSettingsOpen(true)}
           />

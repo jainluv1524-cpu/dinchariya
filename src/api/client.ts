@@ -117,6 +117,39 @@ export const api = {
       method: 'DELETE',
     }),
 
+  // Day-wise timetable CRUD (independent classes & timings per day)
+  addDayClass: (payload: {
+    day: DayOfWeek;
+    subjectId: string;
+    start: string;
+    end: string;
+  }) =>
+    request<StudentDashboardResponse>('/api/me/timetable/day-class', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+  updateDayClass: (
+    entryId: string,
+    payload: { day?: DayOfWeek; subjectId?: string; start?: string; end?: string }
+  ) =>
+    request<StudentDashboardResponse>(
+      `/api/me/timetable/day-class/${encodeURIComponent(entryId)}`,
+      {
+        method: 'PATCH',
+        body: JSON.stringify(payload),
+      }
+    ),
+  deleteDayClass: (entryId: string) =>
+    request<StudentDashboardResponse>(
+      `/api/me/timetable/day-class/${encodeURIComponent(entryId)}`,
+      { method: 'DELETE' }
+    ),
+  copyDayClasses: (sourceDay: DayOfWeek, targetDays: DayOfWeek[], replace = true) =>
+    request<StudentDashboardResponse>('/api/me/timetable/copy-day', {
+      method: 'POST',
+      body: JSON.stringify({ sourceDay, targetDays, replace }),
+    }),
+
   // Timetable CRUD
   setTimetableCell: (day: DayOfWeek, slotId: string, subjectId: string | null) =>
     request<StudentDashboardResponse>('/api/me/timetable/cell', {

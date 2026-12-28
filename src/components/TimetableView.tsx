@@ -3,6 +3,8 @@ import {
   Camera,
   Check,
   Clock,
+  Copy,
+  Edit3,
   FileSpreadsheet,
   Plus,
   ScanLine,
@@ -25,11 +27,19 @@ interface TimetableViewProps {
   timeSlots: TimeSlot[];
   timetable: TimetableEntry[];
   geminiApiKey?: string;
-  readOnly?: boolean;
-  onSetCell: (day: DayOfWeek, slotId: string, subjectId: string | null) => void;
-  onAddSlot: (start: string, end: string) => void;
-  onGenerateSlots: (slots: { start: string; end: string }[], replaceExisting: boolean) => void;
-  onDeleteSlot: (slotId: string) => void;
+  onAddDayClass: (payload: {
+    day: DayOfWeek;
+    subjectId: string;
+    start: string;
+    end: string;
+  }) => void;
+  onUpdateDayClass: (
+    entryId: string,
+    payload: { day: DayOfWeek; subjectId: string; start: string; end: string }
+  ) => void;
+  onDeleteDayClass: (entryId: string) => void;
+  onCopyDayClasses: (sourceDay: DayOfWeek, targetDays: DayOfWeek[], replace: boolean) => void;
+  onAddSubjectQuick: (subject: Omit<Subject, 'id'>) => Promise<Subject | null>;
   onBulkImport: (data: {
     subjects: Subject[];
     timeSlots: TimeSlot[];
@@ -40,14 +50,12 @@ interface TimetableViewProps {
 
 const PALETTE: SubjectColor[] = ['sky', 'peach', 'mint', 'lavender', 'coral', 'highlight'];
 
-function formatTimeLabel(hhmm: string): string {
-  const [hStr, mStr] = hhmm.split(':');
-  let h = Number(hStr);
-  const m = Number(mStr) || 0;
-  if (!Number.isFinite(h)) return hhmm;
-  const suffix = h >= 12 ? 'PM' : 'AM';
-  h = h % 12 || 12;
-  return `${h}:${String(m).padStart(2, '0')} ${suffix}`;
+function addMinutesToHHMM(hhmm: string, minsToAdd: number): string {
+  const [hStr, mStr] = (hhmm || '09:00').split(':');
+  const total = ((Number(hStr) || 0) * 60 + (Number(mStr) || 0) + minsToAdd) % 1440;
+  const h = Math.floor(total / 60);
+  const m = total % 60;
+  return `${String(h).padStart(2, '0')}:${String(m).padStart(2, '0')}`;
 }
 
 export const TimetableView: React.FC<TimetableViewProps> = ({
@@ -55,53 +63,31 @@ export const TimetableView: React.FC<TimetableViewProps> = ({
   timeSlots,
   timetable,
   geminiApiKey,
-  readOnly = false,
-  onSetCell,
-  onAddSlot,
-  onGenerateSlots,
-  onDeleteSlot,
+  onAddDayClass,
+  onUpdateDayClass,
+  onDeleteDayClass,
+  onCopyDayClasses,
+  onAddSubjectQuick,
   onBulkImport,
   onOpenSettings,
 }) => {
   const fileRef = useRef<HTMLInputElement>(null);
   const [mobileDay, setMobileDay] = useState<DayOfWeek>('Mon');
-  const [pickerCell, setPickerCell] = useState<{ day: DayOfWeek; slotId: string } | null>(
-    null
-  );
-  const [slotModalOpen, setSlotModalOpen] = useState(false);
-  const [newStart, setNewStart] = useState('');
-  const [newEnd, setNewEnd] = useState('');
 
-  // Custom multi-slot generator (any number of classes per day!)
-  const [genOpen, setGenOpen] = useState(false);
-  const [genCount, setGenCount] = useState(6);
-  const [genStart, setGenStart] = useState('09:00');
-  const [genDuration, setGenDuration] = useState(60);
-  const [genGap, setGenGap] = useState(0);
-  const [genReplace, setGenReplace] = useState(false);
+  // Day-wise Add / Edit Class modal
+  const [classModalOpen, setClassModalOpen] = useState(false);
+  const [editingEntry, setEditingEntry] = useState<TimetableEntry | null>(null);
+  const [modalDay, setModalDay] = useState<DayOfWeek>('Mon');
+  const [modalSubjectId, setModalSubjectId] = useState('');
+  const [modalStart, setModalStart] = useState('');
+  const [modalEnd, setModalEnd] = useState('');
+  const [quickSubCode, setQuickSubCode] = useState('');
+  const [quickSubName, setQuickSubName] = useState('');
 
-  const previewGeneratedSlots = useMemo(() => {
-    const [hStr, mStr] = (genStart || '09:00').split(':');
-    const startMin = (Number(hStr) || 0) * 60 + (Number(mStr) || 0);
-    const count = Math.min(15, Math.max(1, Number(genCount) || 1));
-    const dur = Math.min(240, Math.max(15, Number(genDuration) || 60));
-    const gap = Math.min(120, Math.max(0, Number(genGap) || 0));
-
-    const toHHMM = (mins: number) => {
-      const wrapped = ((mins % 1440) + 1440) % 1440;
-      const h = Math.floor(wrapped / 60);
-      const m = wrapped % 60;
-      return `${String(h).padStart(2, '0')}:${String(m).padStart(2, '0')}`;
-    };
-
-    const list: { start: string; end: string }[] = [];
-    for (let i = 0; i < count; i += 1) {
-      const s = startMin + i * (dur + gap);
-      const e = s + dur;
-      list.push({ start: toHHMM(s), end: toHHMM(e) });
-    }
-    return list;
-  }, [genCount, genStart, genDuration, genGap]);
+  // Copy Day modal
+  const [copySource, setCopySource] = useState<DayOfWeek | null>(null);
+  const [copyTargets, setCopyTargets] = useState<DayOfWeek[]>([]);
+  const [copyReplace, setCopyReplace] = useState(true);
 
   // Scanner state
   const [scanImage, setScanImage] = useState<string | null>(null);
@@ -122,16 +108,114 @@ export const TimetableView: React.FC<TimetableViewProps> = ({
     return map;
   }, [subjects]);
 
-  const entryMap = useMemo(() => {
-    const map = new Map<string, TimetableEntry>();
-    timetable.forEach((e) => map.set(`${e.day}|${e.slotId}`, e));
+  const slotMap = useMemo(() => {
+    const map = new Map<string, TimeSlot>();
+    timeSlots.forEach((s) => map.set(s.id, s));
     return map;
-  }, [timetable]);
+  }, [timeSlots]);
 
-  const sortedSlots = useMemo(
-    () => [...timeSlots].sort((a, b) => a.start.localeCompare(b.start)),
-    [timeSlots]
-  );
+  // Group entries per day sorted chronologically by start time
+  const entriesByDay = useMemo(() => {
+    const grouped: Record<DayOfWeek, (TimetableEntry & { effStart: string; effEnd: string })[]> = {
+      Mon: [],
+      Tue: [],
+      Wed: [],
+      Thu: [],
+      Fri: [],
+      Sat: [],
+    };
+    for (const e of timetable) {
+      const fallback = slotMap.get(e.slotId);
+      const effStart = e.start || fallback?.start || '09:00';
+      const effEnd = e.end || fallback?.end || '10:00';
+      grouped[e.day]?.push({ ...e, effStart, effEnd });
+    }
+    for (const d of DAYS) {
+      grouped[d].sort((a, b) => a.effStart.localeCompare(b.effStart));
+    }
+    return grouped;
+  }, [timetable, slotMap]);
+
+  const totalWeeklyClasses = timetable.length;
+
+  const openAddClass = (day: DayOfWeek) => {
+    setEditingEntry(null);
+    setModalDay(day);
+    setModalSubjectId(subjects[0]?.id ?? '');
+    // Suggest starting right after the last class of that day (if any), else leave empty for user to enter
+    const dayRows = entriesByDay[day];
+    if (dayRows.length > 0) {
+      const lastEnd = dayRows[dayRows.length - 1].effEnd;
+      setModalStart(lastEnd);
+      setModalEnd(addMinutesToHHMM(lastEnd, 60));
+    } else {
+      setModalStart('');
+      setModalEnd('');
+    }
+    setQuickSubCode('');
+    setQuickSubName('');
+    setClassModalOpen(true);
+  };
+
+  const openEditClass = (entry: TimetableEntry & { effStart: string; effEnd: string }) => {
+    setEditingEntry(entry);
+    setModalDay(entry.day);
+    setModalSubjectId(entry.subjectId);
+    setModalStart(entry.effStart);
+    setModalEnd(entry.effEnd);
+    setQuickSubCode('');
+    setQuickSubName('');
+    setClassModalOpen(true);
+  };
+
+  const handleSaveClass = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!modalStart || !modalEnd) return;
+
+    let chosenSubjectId = modalSubjectId;
+    if (!chosenSubjectId && quickSubCode.trim()) {
+      const created = await onAddSubjectQuick({
+        code: quickSubCode.trim().toUpperCase().slice(0, 8),
+        name: quickSubName.trim() || quickSubCode.trim().toUpperCase(),
+        type: quickSubCode.toUpperCase().includes('LAB') ? 'Lab' : 'Lecture',
+        color: PALETTE[subjects.length % PALETTE.length],
+        present: 0,
+        total: 0,
+      });
+      if (!created) return;
+      chosenSubjectId = created.id;
+    }
+    if (!chosenSubjectId) return;
+
+    if (editingEntry) {
+      onUpdateDayClass(editingEntry.id, {
+        day: modalDay,
+        subjectId: chosenSubjectId,
+        start: modalStart,
+        end: modalEnd,
+      });
+    } else {
+      onAddDayClass({
+        day: modalDay,
+        subjectId: chosenSubjectId,
+        start: modalStart,
+        end: modalEnd,
+      });
+    }
+    setClassModalOpen(false);
+  };
+
+  const handleOpenCopy = (day: DayOfWeek) => {
+    setCopySource(day);
+    setCopyTargets([]);
+    setCopyReplace(true);
+  };
+
+  const toggleCopyTarget = (day: DayOfWeek) => {
+    setCopyTargets((prev) =>
+      prev.includes(day) ? prev.filter((d) => d !== day) : [...prev, day]
+    );
+  };
 
   const handleFilePicked = (file: File) => {
     if (!file.type.startsWith('image/')) {
@@ -140,14 +224,13 @@ export const TimetableView: React.FC<TimetableViewProps> = ({
     }
     const reader = new FileReader();
     reader.onload = () => {
-      const dataUrl = String(reader.result);
-      setScanImage(dataUrl);
+      setScanImage(String(reader.result));
       setScanMime(file.type || 'image/jpeg');
       setScanStatus({
         kind: 'info',
         text: geminiApiKey
-          ? 'Photo loaded! Click "Auto-Scan with AI" or tap grid cells beside the photo.'
-          : 'Photo pinned! Map slots directly below, or add an optional Gemini API key in Settings for auto-OCR.',
+          ? 'Photo loaded! Click "Auto-Scan with AI" or add classes day-wise below.'
+          : 'Photo pinned! Add classes day-wise below while viewing it, or add an optional Gemini API key in Settings.',
       });
     };
     reader.readAsDataURL(file);
@@ -158,13 +241,13 @@ export const TimetableView: React.FC<TimetableViewProps> = ({
     if (!geminiApiKey) {
       setScanStatus({
         kind: 'info',
-        text: 'Add your Gemini API key in Settings to enable auto-OCR, or use Paste / tap cells below.',
+        text: 'Add your Gemini API key in Settings to enable auto-OCR, or add classes day-wise below.',
       });
       return;
     }
 
     setIsScanning(true);
-    setScanStatus({ kind: 'info', text: 'Scanning timetable grid from photo...' });
+    setScanStatus({ kind: 'info', text: 'Scanning timetable from photo...' });
 
     try {
       const base64 = scanImage.split(',')[1] ?? '';
@@ -173,7 +256,7 @@ Return ONLY valid JSON (no markdown fences) matching this schema:
 {
   "slots": [{ "start": "09:00", "end": "10:00" }],
   "schedule": {
-    "Mon": ["DBMS", "OS", null, "LAB"],
+    "Mon": ["SUB1", "SUB2", null],
     "Tue": [], "Wed": [], "Thu": [], "Fri": [], "Sat": []
   }
 }
@@ -199,17 +282,11 @@ Use short subject codes (max 8 chars, uppercase). Use null for free periods.`;
         }
       );
 
-      if (!res.ok) {
-        throw new Error(`API returned ${res.status}`);
-      }
+      if (!res.ok) throw new Error(`API returned ${res.status}`);
 
       const json = await res.json();
-      const rawText: string =
-        json?.candidates?.[0]?.content?.parts?.[0]?.text ?? '';
-      const cleaned = rawText
-        .replace(/```json/gi, '')
-        .replace(/```/g, '')
-        .trim();
+      const rawText: string = json?.candidates?.[0]?.content?.parts?.[0]?.text ?? '';
+      const cleaned = rawText.replace(/```json/gi, '').replace(/```/g, '').trim();
       const parsed = JSON.parse(cleaned) as {
         slots: { start: string; end: string }[];
         schedule: Record<string, (string | null)[]>;
@@ -219,7 +296,7 @@ Use short subject codes (max 8 chars, uppercase). Use null for free periods.`;
         id: `scan-slot-${idx + 1}`,
         start: s.start,
         end: s.end,
-        label: formatTimeLabel(s.start),
+        label: formatTime12h(s.start),
       }));
 
       const nextSubjectsMap = new Map<string, Subject>();
@@ -246,17 +323,18 @@ Use short subject codes (max 8 chars, uppercase). Use null for free periods.`;
             nextSubjectsMap.set(cleanCode, existing);
           }
           nextEntries.push({
-            id: `tt-${day}-${newSlots[idx].id}`,
+            id: `tt-${day}-${idx}`,
             day,
             slotId: newSlots[idx].id,
             subjectId: existing.id,
+            start: newSlots[idx].start,
+            end: newSlots[idx].end,
+            label: newSlots[idx].label,
           });
         });
       });
 
-      if (newSlots.length === 0) {
-        throw new Error('No time slots detected');
-      }
+      if (newSlots.length === 0) throw new Error('No time slots detected');
 
       onBulkImport({
         subjects: Array.from(nextSubjectsMap.values()),
@@ -266,12 +344,12 @@ Use short subject codes (max 8 chars, uppercase). Use null for free periods.`;
 
       setScanStatus({
         kind: 'success',
-        text: `Puri classes set! Detected ${newSlots.length} slots and ${nextEntries.length} classes.`,
+        text: `Imported ${nextEntries.length} classes from photo! You can edit each day freely below.`,
       });
     } catch (err) {
       setScanStatus({
         kind: 'error',
-        text: `Auto-scan failed (${err instanceof Error ? err.message : 'check key/photo'}). You can map cells manually beside your pinned photo.`,
+        text: `Auto-scan failed (${err instanceof Error ? err.message : 'check key/photo'}). Add classes day-wise below.`,
       });
     } finally {
       setIsScanning(false);
@@ -284,53 +362,44 @@ Use short subject codes (max 8 chars, uppercase). Use null for free periods.`;
       .map((l) => l.trim())
       .filter(Boolean);
 
-    const parsedRows = new Map<DayOfWeek, (string | null)[]>();
-    let maxCols = 0;
-
-    lines.forEach((line) => {
-      const [dayPart, rest] = line.split(':');
-      if (!dayPart || !rest) return;
-      const key = dayPart.trim().slice(0, 3).toLowerCase();
-      const matchedDay = DAYS.find((d) => d.toLowerCase() === key);
-      if (!matchedDay) return;
-      const cells = rest.split(',').map((c) => {
-        const val = c.trim();
-        if (!val || val === '-' || val.toLowerCase() === 'free') return null;
-        return val.toUpperCase().slice(0, 8);
-      });
-      maxCols = Math.max(maxCols, cells.length);
-      parsedRows.set(matchedDay, cells);
-    });
-
-    if (parsedRows.size === 0 || maxCols === 0) {
-      setScanStatus({
-        kind: 'error',
-        text: 'Format: "Mon: DBMS, OS, CN, LAB" (one day per line).',
-      });
-      return;
-    }
-
-    const defaultStarts = ['09:00', '10:00', '11:15', '12:15', '14:00', '15:00', '16:00'];
-    const defaultEnds = ['10:00', '11:00', '12:15', '13:15', '15:00', '16:00', '17:00'];
-
-    const nextSlots: TimeSlot[] = Array.from({ length: maxCols }, (_, idx) => {
-      if (sortedSlots[idx]) return sortedSlots[idx];
-      const start = defaultStarts[idx] ?? `${9 + idx}:00`;
-      const end = defaultEnds[idx] ?? `${10 + idx}:00`;
-      return { id: `paste-slot-${idx + 1}`, start, end, label: formatTimeLabel(start) };
-    });
-
     const nextSubjectsMap = new Map<string, Subject>();
     subjects.forEach((s) => nextSubjectsMap.set(s.code.toUpperCase(), s));
 
+    const slotByKey = new Map<string, TimeSlot>();
     const nextEntries: TimetableEntry[] = [];
-    parsedRows.forEach((cells, day) => {
-      cells.forEach((code, idx) => {
-        if (!code || !nextSlots[idx]) return;
+
+    lines.forEach((line, lineIdx) => {
+      const colonIdx = line.indexOf(':');
+      if (colonIdx === -1) return;
+      const dayPart = line.slice(0, colonIdx).trim().slice(0, 3).toLowerCase();
+      const rest = line.slice(colonIdx + 1).trim();
+      const matchedDay = DAYS.find((d) => d.toLowerCase() === dayPart);
+      if (!matchedDay || !rest) return;
+
+      const items = rest.split(',').map((c) => c.trim()).filter(Boolean);
+      let cursorStart = '09:00';
+
+      items.forEach((rawItem, idx) => {
+        // Support optional inline time: e.g. "09:30-10:30 DBMS" OR plain "DBMS"
+        const timeMatch = rawItem.match(/^(\d{1,2}:\d{2})\s*-\s*(\d{1,2}:\d{2})\s+(.+)$/);
+        let start = cursorStart;
+        let end = addMinutesToHHMM(cursorStart, 60);
+        let codePart = rawItem;
+
+        if (timeMatch) {
+          start = timeMatch[1].padStart(5, '0');
+          end = timeMatch[2].padStart(5, '0');
+          codePart = timeMatch[3].trim();
+        }
+        cursorStart = end;
+
+        if (!codePart || codePart === '-' || codePart.toLowerCase() === 'free') return;
+        const code = codePart.toUpperCase().slice(0, 8);
+
         let sub = nextSubjectsMap.get(code);
         if (!sub) {
           sub = {
-            id: `sub-${code.toLowerCase().replace(/[^a-z0-9]/g, '')}-${idx}`,
+            id: `sub-${code.toLowerCase().replace(/[^a-z0-9]/g, '')}-${lineIdx}-${idx}`,
             code,
             name: code,
             type: code.includes('LAB') ? 'Lab' : 'Lecture',
@@ -340,37 +409,141 @@ Use short subject codes (max 8 chars, uppercase). Use null for free periods.`;
           };
           nextSubjectsMap.set(code, sub);
         }
+
+        const slotKey = `${start}-${end}`;
+        let sl = slotByKey.get(slotKey);
+        if (!sl) {
+          sl = { id: `paste-slot-${slotByKey.size + 1}`, start, end, label: formatTime12h(start) };
+          slotByKey.set(slotKey, sl);
+        }
+
         nextEntries.push({
-          id: `tt-${day}-${nextSlots[idx].id}`,
-          day,
-          slotId: nextSlots[idx].id,
+          id: `tt-${matchedDay}-${idx}`,
+          day: matchedDay,
+          slotId: sl.id,
           subjectId: sub.id,
+          start,
+          end,
+          label: formatTime12h(start),
         });
       });
     });
 
+    if (nextEntries.length === 0) {
+      setScanStatus({
+        kind: 'error',
+        text: 'Use format "Mon: 09:00-10:00 SUB1, 10:15-11:15 SUB2" or "Mon: SUB1, SUB2".',
+      });
+      return;
+    }
+
     onBulkImport({
       subjects: Array.from(nextSubjectsMap.values()),
-      timeSlots: nextSlots,
+      timeSlots: Array.from(slotByKey.values()),
       timetable: nextEntries,
     });
     setPasteOpen(false);
     setScanStatus({
       kind: 'success',
-      text: `Imported ${nextEntries.length} classes across ${parsedRows.size} days!`,
+      text: `Imported ${nextEntries.length} day-wise classes! Edit any day freely below.`,
     });
   };
 
-  const handleAddSlotSubmit = (e: React.FormEvent) => {
-    e.preventDefault();
-    if (!newStart || !newEnd) return;
-    onAddSlot(newStart, newEnd);
-    setSlotModalOpen(false);
-  };
+  const renderDayCard = (day: DayOfWeek) => {
+    const classes = entriesByDay[day];
+    return (
+      <article key={day} className="ink-card flex flex-col justify-between p-4">
+        <div>
+          <div className="flex items-center justify-between gap-2 border-b-2 border-dashed border-ink/15 pb-2.5">
+            <div className="flex items-center gap-2">
+              <h3 className="font-hand text-2xl font-bold leading-none text-ink">
+                {DAY_FULL[day]}
+              </h3>
+              <span className="rounded-full border border-ink/30 bg-[#f3f2ea] px-2 py-0.5 text-[11px] font-bold text-muted">
+                {classes.length} {classes.length === 1 ? 'class' : 'classes'}
+              </span>
+            </div>
+            {classes.length > 0 && (
+              <button
+                type="button"
+                onClick={() => handleOpenCopy(day)}
+                className="inline-flex items-center gap-1 rounded-md border border-ink/30 bg-white px-2 py-1 text-[11px] font-bold text-muted hover:border-ink hover:bg-highlight/50 hover:text-ink"
+                title={`Copy ${DAY_FULL[day]} classes to other days`}
+              >
+                <Copy className="h-3 w-3" />
+                Copy
+              </button>
+            )}
+          </div>
 
-  const activePickerEntry = pickerCell
-    ? entryMap.get(`${pickerCell.day}|${pickerCell.slotId}`)
-    : undefined;
+          <div className="mt-3 space-y-2">
+            {classes.length === 0 ? (
+              <div className="rounded-xl border-2 border-dashed border-ink/20 bg-[#faf9f2] px-3 py-5 text-center text-xs font-semibold text-muted">
+                No classes scheduled on {DAY_FULL[day]}
+              </div>
+            ) : (
+              classes.map((entry) => {
+                const sub = subjectMap.get(entry.subjectId);
+                const c = sub ? COLOR_STYLES[sub.color] : COLOR_STYLES.sky;
+                return (
+                  <div
+                    key={entry.id}
+                    className={`flex items-center justify-between gap-2.5 rounded-xl border-2 border-ink px-3 py-2.5 shadow-[1.5px_1.5px_0_#1d1f21] ${c.bg}`}
+                  >
+                    <div className="min-w-0 flex-1">
+                      <div className="flex flex-wrap items-center gap-2">
+                        <span className={`font-hand text-xl font-bold leading-none ${c.text}`}>
+                          {sub?.code ?? 'Class'}
+                        </span>
+                        <span className="rounded bg-white/80 px-1.5 py-0.5 text-[10px] font-extrabold text-ink">
+                          {formatTime12h(entry.effStart)} – {formatTime12h(entry.effEnd)}
+                        </span>
+                      </div>
+                      {sub && sub.name !== sub.code && (
+                        <p className="mt-0.5 truncate text-[11px] font-semibold text-ink/75">
+                          {sub.name}
+                        </p>
+                      )}
+                    </div>
+
+                    <div className="flex shrink-0 items-center gap-1">
+                      <button
+                        type="button"
+                        onClick={() => openEditClass(entry)}
+                        className="rounded-md border border-ink/30 bg-white/85 p-1.5 text-ink hover:bg-highlight"
+                        title="Edit time or subject"
+                        aria-label="Edit class"
+                      >
+                        <Edit3 className="h-3.5 w-3.5" />
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => onDeleteDayClass(entry.id)}
+                        className="rounded-md border border-ink/30 bg-white/85 p-1.5 text-coral-deep hover:bg-coral"
+                        title="Remove class"
+                        aria-label="Remove class"
+                      >
+                        <Trash2 className="h-3.5 w-3.5" />
+                      </button>
+                    </div>
+                  </div>
+                );
+              })
+            )}
+          </div>
+        </div>
+
+        <button
+          type="button"
+          onClick={() => openAddClass(day)}
+          className="ink-btn mt-3 flex w-full items-center justify-center gap-1.5 bg-note py-2 text-xs font-extrabold text-ink hover:bg-highlight"
+        >
+          <Plus className="h-3.5 w-3.5 stroke-[2.5]" />
+          Add Class on {day}
+        </button>
+      </article>
+    );
+  };
 
   return (
     <div className="space-y-6">
@@ -378,51 +551,37 @@ Use short subject codes (max 8 chars, uppercase). Use null for free periods.`;
       <div className="flex flex-col gap-3 sm:flex-row sm:items-end sm:justify-between">
         <div>
           <p className="font-hand text-sm font-bold uppercase tracking-widest text-muted">
-            Weekly Schedule Builder
+            Day-Wise Schedule Builder · {totalWeeklyClasses} total classes/week
           </p>
           <h1 className="font-hand text-3xl font-bold text-ink sm:text-4xl">
-            Timetable ki photo <span className="highlighter">scan</span> karo, classes set!
+            Har din ki <span className="highlighter">alag timing</span> &amp; classes set karo
           </h1>
         </div>
-        {!readOnly && (
-          <div className="flex flex-wrap gap-2">
-            <button
-              type="button"
-              onClick={() => setGenOpen(true)}
-              className="ink-btn inline-flex items-center gap-1.5 bg-sky px-3 py-2 text-xs font-extrabold text-sky-deep"
-            >
-              <Clock className="h-4 w-4" />
-              Setup Classes / Day
-            </button>
-            <button
-              type="button"
-              onClick={() => setPasteOpen(true)}
-              className="ink-btn inline-flex items-center gap-1.5 bg-white px-3 py-2 text-xs font-extrabold text-ink"
-            >
-              <FileSpreadsheet className="h-4 w-4" />
-              Quick Paste
-            </button>
-            <button
-              type="button"
-              onClick={() => {
-                setNewStart('');
-                setNewEnd('');
-                setSlotModalOpen(true);
-              }}
-              className="ink-btn inline-flex items-center gap-1.5 bg-highlight px-3 py-2 text-xs font-extrabold text-ink"
-            >
-              <Plus className="h-4 w-4" />
-              Add Time Slot
-            </button>
-          </div>
-        )}
+        <div className="flex flex-wrap gap-2">
+          <button
+            type="button"
+            onClick={() => setPasteOpen(true)}
+            className="ink-btn inline-flex items-center gap-1.5 bg-white px-3 py-2 text-xs font-extrabold text-ink"
+          >
+            <FileSpreadsheet className="h-4 w-4" />
+            Quick Paste
+          </button>
+          <button
+            type="button"
+            onClick={() => openAddClass('Mon')}
+            className="ink-btn inline-flex items-center gap-1.5 bg-highlight px-3.5 py-2 text-xs font-extrabold text-ink"
+          >
+            <Plus className="h-4 w-4" />
+            Add Class
+          </button>
+        </div>
       </div>
 
       {/* Photo Scanner Banner Card */}
       <section className="ink-card tape-strip p-5">
         <div className="grid gap-5 md:grid-cols-12 md:items-center">
           <div className="md:col-span-5">
-            <div className="inline-flex -rotate-1 items-center gap-1.5 rounded-md border-2 border-ink bg-[#15803d] px-2.5 py-0.5 font-hand text-base font-bold text-white shadow-ink-sm">
+            <div className="inline-flex items-center gap-1.5 rounded-md border-2 border-ink bg-[#15803d] px-2.5 py-0.5 font-hand text-base font-bold text-white shadow-ink-sm">
               <ScanLine className="h-4 w-4" />
               <span>SCAN!</span>
             </div>
@@ -430,9 +589,8 @@ Use short subject codes (max 8 chars, uppercase). Use null for free periods.`;
               Upload Timetable Photo
             </h2>
             <p className="mt-1 text-xs leading-relaxed text-muted">
-              Snap or drop your college timetable image. Pin it side-by-side to tap
-              cells fast — or add an optional Gemini API key in Settings for 1-click AI
-              OCR.
+              Pin your timetable photo here while adding each day&apos;s exact classes &amp;
+              timings below — or add an optional Gemini API key in Settings for 1-click OCR.
             </p>
 
             <div className="mt-4 flex flex-wrap gap-2">
@@ -505,7 +663,7 @@ Use short subject codes (max 8 chars, uppercase). Use null for free periods.`;
                 if (file) handleFilePicked(file);
               }}
               onClick={() => !scanImage && fileRef.current?.click()}
-              className={`relative flex min-h-[168px] items-center justify-center overflow-hidden rounded-xl border-2 border-dashed border-ink/50 bg-[#f7f5ea] p-3 transition-colors ${
+              className={`relative flex min-h-[160px] items-center justify-center overflow-hidden rounded-xl border-2 border-dashed border-ink/50 bg-[#f7f5ea] p-3 transition-colors ${
                 !scanImage ? 'cursor-pointer hover:bg-[#f1eee0]' : ''
               }`}
             >
@@ -548,450 +706,246 @@ Use short subject codes (max 8 chars, uppercase). Use null for free periods.`;
         </div>
       </section>
 
-      {/* Weekly Timetable Grid (Desktop) */}
-      <section className="ink-card hidden overflow-hidden p-5 md:block">
-        <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
-          <div>
-            <h3 className="font-hand text-2xl font-bold uppercase tracking-wide text-ink">
-              TIMETABLE
-            </h3>
-            <p className="text-xs font-semibold text-muted">
-              {sortedSlots.length === 0
-                ? 'No time slots added yet — create your own custom slots below.'
-                : `${sortedSlots.length} slot${sortedSlots.length === 1 ? '' : 's'} per day · Click any cell to assign or clear a subject`}
-            </p>
-          </div>
-        </div>
-
-        {sortedSlots.length === 0 ? (
-          <div className="rounded-xl border-2 border-dashed border-ink/30 bg-[#f9f7eb] px-6 py-10 text-center">
-            <Clock className="mx-auto h-8 w-8 text-muted" />
-            <p className="mt-2 font-hand text-2xl font-bold text-ink">
-              Set up your daily class slots
-            </p>
-            <p className="mx-auto mt-1 max-w-md text-xs text-muted">
-              Choose how many classes you have per day and generate custom timings — or add
-              each time slot one by one with no limit.
-            </p>
-            <div className="mt-4 flex flex-wrap items-center justify-center gap-2.5">
-              <button
-                type="button"
-                onClick={() => setGenOpen(true)}
-                className="ink-btn bg-sky px-4 py-2 text-xs font-extrabold text-sky-deep"
-              >
-                Setup Classes / Day
-              </button>
-              <button
-                type="button"
-                onClick={() => {
-                  setNewStart('');
-                  setNewEnd('');
-                  setSlotModalOpen(true);
-                }}
-                className="ink-btn bg-highlight px-4 py-2 text-xs font-extrabold text-ink"
-              >
-                + Add Single Slot
-              </button>
-            </div>
-          </div>
-        ) : (
-        <div className="overflow-x-auto">
-          <table className="w-full min-w-[680px] border-separate border-spacing-2">
-            <thead>
-              <tr>
-                <th className="w-24 rounded-lg border-2 border-ink bg-[#f3f2ea] px-2 py-2 text-left text-xs font-extrabold uppercase text-muted">
-                  Day / Time
-                </th>
-                {sortedSlots.map((slot) => (
-                  <th
-                    key={slot.id}
-                    className="group relative rounded-lg border-2 border-ink bg-[#f3f2ea] px-2 py-2 text-center"
-                  >
-                    <div className="font-hand text-base font-bold leading-none text-ink">
-                      {slot.label}
-                    </div>
-                    <div className="mt-0.5 text-[10px] font-semibold text-muted">
-                      to {formatTime12h(slot.end)}
-                    </div>
-                    {!readOnly && (
-                      <button
-                        type="button"
-                        onClick={() => onDeleteSlot(slot.id)}
-                        className="absolute right-1 top-1 hidden rounded p-0.5 text-muted hover:bg-coral hover:text-coral-deep group-hover:block"
-                        title="Remove time slot"
-                      >
-                        <Trash2 className="h-3 w-3" />
-                      </button>
-                    )}
-                  </th>
-                ))}
-              </tr>
-            </thead>
-            <tbody>
-              {DAYS.map((day) => (
-                <tr key={day}>
-                  <td className="rounded-lg border-2 border-ink bg-[#faf8ee] px-3 py-2 font-hand text-lg font-bold text-ink">
-                    {day}
-                  </td>
-                  {sortedSlots.map((slot) => {
-                    const entry = entryMap.get(`${day}|${slot.id}`);
-                    const sub = entry ? subjectMap.get(entry.subjectId) : undefined;
-                    const c = sub ? COLOR_STYLES[sub.color] : null;
-                    return (
-                      <td key={slot.id} className="p-0">
-                        <button
-                          type="button"
-                          disabled={readOnly}
-                          onClick={() => !readOnly && setPickerCell({ day, slotId: slot.id })}
-                          className={`flex h-14 w-full flex-col items-center justify-center rounded-lg border-2 transition-transform ${
-                            readOnly ? 'cursor-default' : 'hover:-translate-y-0.5'
-                          } ${
-                            sub && c
-                              ? `${c.bg} ${c.text} border-ink shadow-ink-sm`
-                              : 'border-dashed border-ink/25 bg-white/70 text-muted hover:border-ink hover:bg-highlight/20'
-                          }`}
-                        >
-                          {sub ? (
-                            <>
-                              <span className="font-hand text-xl font-bold leading-none">
-                                {sub.code}
-                              </span>
-                              <span className="mt-0.5 text-[10px] font-bold opacity-80">
-                                {sub.type}
-                              </span>
-                            </>
-                          ) : (
-                            <span className="text-[11px] font-bold opacity-50">+ Free</span>
-                          )}
-                        </button>
-                      </td>
-                    );
-                  })}
-                </tr>
-              ))}
-            </tbody>
-          </table>
-        </div>
-        )}
+      {/* Day-Wise Independent Cards (Desktop 2-col grid) */}
+      <section className="hidden gap-5 md:grid md:grid-cols-2">
+        {DAYS.map((day) => renderDayCard(day))}
       </section>
 
-      {/* Mobile Day-by-Day Timetable */}
-      <section className="ink-card p-4 md:hidden">
-        <div className="no-scrollbar flex gap-1.5 overflow-x-auto pb-2">
-          {DAYS.map((day) => (
-            <button
-              key={day}
-              type="button"
-              onClick={() => setMobileDay(day)}
-              className={`shrink-0 rounded-lg border-2 px-3 py-1 text-xs font-extrabold ${
-                mobileDay === day
-                  ? 'border-ink bg-ink text-highlight'
-                  : 'border-ink/25 bg-white text-muted'
-              }`}
-            >
-              {day}
-            </button>
-          ))}
-        </div>
-        <div className="mt-2 space-y-2.5">
-          {sortedSlots.length === 0 ? (
-            <div className="rounded-xl border-2 border-dashed border-ink/30 bg-[#f9f7eb] px-4 py-6 text-center">
-              <p className="font-hand text-lg font-bold text-ink">No time slots yet</p>
-              <p className="mt-1 text-xs text-muted">
-                Tap &ldquo;Setup Classes / Day&rdquo; or &ldquo;+ Add Time Slot&rdquo; above.
-              </p>
-            </div>
-          ) : (
-          sortedSlots.map((slot) => {
-            const entry = entryMap.get(`${mobileDay}|${slot.id}`);
-            const sub = entry ? subjectMap.get(entry.subjectId) : undefined;
-            const c = sub ? COLOR_STYLES[sub.color] : null;
+      {/* Mobile Day Tabs + Single Day Card */}
+      <section className="space-y-3 md:hidden">
+        <div className="no-scrollbar flex gap-1.5 overflow-x-auto pb-1">
+          {DAYS.map((day) => {
+            const count = entriesByDay[day].length;
             return (
-              <div key={slot.id} className="flex items-center gap-2">
-                <button
-                  type="button"
-                  disabled={readOnly}
-                  onClick={() => !readOnly && setPickerCell({ day: mobileDay, slotId: slot.id })}
-                  className={`flex flex-1 items-center justify-between rounded-xl border-2 px-3.5 py-3 text-left ${
-                    sub && c
-                      ? `${c.bg} border-ink shadow-ink-sm`
-                      : 'border-dashed border-ink/30 bg-white'
+              <button
+                key={day}
+                type="button"
+                onClick={() => setMobileDay(day)}
+                className={`flex shrink-0 items-center gap-1 rounded-lg border-2 px-3 py-1.5 text-xs font-extrabold ${
+                  mobileDay === day
+                    ? 'border-ink bg-ink text-highlight shadow-ink-sm'
+                    : 'border-ink/25 bg-white text-muted'
+                }`}
+              >
+                <span>{day}</span>
+                <span
+                  className={`rounded-full px-1.5 text-[10px] ${
+                    mobileDay === day ? 'bg-highlight text-ink' : 'bg-black/10 text-ink'
                   }`}
                 >
-                  <div className="flex items-center gap-3">
-                    <div className="w-[74px] shrink-0 text-xs font-extrabold text-ink">
-                      <Clock className="mb-0.5 mr-1 inline h-3 w-3" />
-                      {slot.label}
-                    </div>
-                    <span
-                      className={`font-hand text-xl font-bold ${
-                        sub && c ? c.text : 'text-muted'
-                      }`}
-                    >
-                      {sub ? sub.code : 'Free Period'}
-                    </span>
-                  </div>
-                  <span className="text-[11px] font-bold text-ink/60">
-                    {sub ? 'Change' : '+ Add'}
-                  </span>
-                </button>
-                {!readOnly && (
-                  <button
-                    type="button"
-                    onClick={() => onDeleteSlot(slot.id)}
-                    className="rounded-lg border-2 border-ink/30 bg-white p-2 text-muted hover:bg-coral-soft hover:text-coral-deep"
-                    title="Remove time slot"
-                    aria-label="Remove time slot"
-                  >
-                    <Trash2 className="h-3.5 w-3.5" />
-                  </button>
-                )}
-              </div>
+                  {count}
+                </span>
+              </button>
             );
-          })
-          )}
+          })}
         </div>
+        {renderDayCard(mobileDay)}
       </section>
 
-      {/* Cell Subject Picker Modal */}
-      {pickerCell && (
+      {/* Add / Edit Day Class Modal */}
+      {classModalOpen && (
         <div
           className="fixed inset-0 z-50 flex items-center justify-center bg-black/45 p-4 backdrop-blur-[2px]"
-          onClick={() => setPickerCell(null)}
+          onClick={() => setClassModalOpen(false)}
+        >
+          <form
+            onSubmit={handleSaveClass}
+            className="animate-pop ink-card w-full max-w-md p-5"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="flex items-center justify-between">
+              <div>
+                <p className="text-[11px] font-bold uppercase tracking-wider text-muted">
+                  {editingEntry ? 'Edit Scheduled Class' : 'Add Day-Wise Class'}
+                </p>
+                <h3 className="font-hand text-2xl font-bold text-ink">
+                  {DAY_FULL[modalDay]}
+                </h3>
+              </div>
+              <button
+                type="button"
+                onClick={() => setClassModalOpen(false)}
+                className="rounded-lg border-2 border-ink p-1 hover:bg-coral"
+              >
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+
+            <div className="mt-4 space-y-3.5">
+              <div>
+                <label className="text-xs font-bold uppercase text-muted">Day</label>
+                <select
+                  value={modalDay}
+                  onChange={(e) => setModalDay(e.target.value as DayOfWeek)}
+                  className="mt-1 w-full rounded-lg border-2 border-ink bg-white px-3 py-2 text-sm font-bold"
+                >
+                  {DAYS.map((d) => (
+                    <option key={d} value={d}>
+                      {DAY_FULL[d]}
+                    </option>
+                  ))}
+                </select>
+              </div>
+
+              {subjects.length > 0 ? (
+                <div>
+                  <label className="text-xs font-bold uppercase text-muted">Subject</label>
+                  <select
+                    value={modalSubjectId}
+                    onChange={(e) => setModalSubjectId(e.target.value)}
+                    className="mt-1 w-full rounded-lg border-2 border-ink bg-white px-3 py-2 text-sm font-bold"
+                  >
+                    {subjects.map((s) => (
+                      <option key={s.id} value={s.id}>
+                        {s.code} — {s.name}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+              ) : (
+                <div className="rounded-xl border-2 border-dashed border-ink/30 bg-[#f9f7eb] p-3">
+                  <p className="text-xs font-bold text-ink">
+                    Create your first subject right here:
+                  </p>
+                  <div className="mt-2 grid grid-cols-3 gap-2">
+                    <input
+                      type="text"
+                      required
+                      maxLength={8}
+                      value={quickSubCode}
+                      onChange={(e) => setQuickSubCode(e.target.value)}
+                      placeholder="Code"
+                      className="rounded-lg border-2 border-ink bg-white px-2.5 py-2 text-xs font-extrabold uppercase"
+                    />
+                    <input
+                      type="text"
+                      value={quickSubName}
+                      onChange={(e) => setQuickSubName(e.target.value)}
+                      placeholder="Subject name"
+                      className="col-span-2 rounded-lg border-2 border-ink bg-white px-2.5 py-2 text-xs font-semibold"
+                    />
+                  </div>
+                </div>
+              )}
+
+              <div className="grid grid-cols-2 gap-3">
+                <div>
+                  <label className="text-xs font-bold uppercase text-muted">
+                    <Clock className="mb-0.5 mr-1 inline h-3 w-3" />
+                    Start Time
+                  </label>
+                  <input
+                    type="time"
+                    required
+                    value={modalStart}
+                    onChange={(e) => {
+                      const val = e.target.value;
+                      setModalStart(val);
+                      if (val && !modalEnd) {
+                        setModalEnd(addMinutesToHHMM(val, 60));
+                      }
+                    }}
+                    className="mt-1 w-full rounded-lg border-2 border-ink bg-white px-2.5 py-2 text-sm font-bold"
+                  />
+                </div>
+                <div>
+                  <label className="text-xs font-bold uppercase text-muted">
+                    End Time
+                  </label>
+                  <input
+                    type="time"
+                    required
+                    value={modalEnd}
+                    onChange={(e) => setModalEnd(e.target.value)}
+                    className="mt-1 w-full rounded-lg border-2 border-ink bg-white px-2.5 py-2 text-sm font-bold"
+                  />
+                </div>
+              </div>
+
+              <div className="flex gap-2 pt-1">
+                <button
+                  type="submit"
+                  className="ink-btn flex-1 bg-highlight py-2.5 text-sm font-extrabold text-ink"
+                >
+                  {editingEntry ? 'Save Changes' : `Add to ${DAY_FULL[modalDay]}`}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setClassModalOpen(false)}
+                  className="ink-btn bg-white px-4 py-2.5 text-sm font-bold"
+                >
+                  Cancel
+                </button>
+              </div>
+            </div>
+          </form>
+        </div>
+      )}
+
+      {/* Copy Day Classes Modal */}
+      {copySource && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/45 p-4 backdrop-blur-[2px]"
+          onClick={() => setCopySource(null)}
         >
           <div
             className="animate-pop ink-card w-full max-w-sm p-5"
             onClick={(e) => e.stopPropagation()}
           >
             <div className="flex items-center justify-between">
-              <div>
-                <p className="text-xs font-bold uppercase text-muted">
-                  {DAY_FULL[pickerCell.day]}
-                </p>
-                <h3 className="font-hand text-2xl font-bold text-ink">
-                  {sortedSlots.find((s) => s.id === pickerCell.slotId)?.label} Slot
-                </h3>
-              </div>
+              <h3 className="font-hand text-2xl font-bold">
+                Copy {DAY_FULL[copySource]} to...
+              </h3>
               <button
                 type="button"
-                onClick={() => setPickerCell(null)}
-                className="rounded-lg border-2 border-ink p-1 hover:bg-coral"
-              >
-                <X className="h-4 w-4" />
-              </button>
-            </div>
-
-            <div className="mt-4 grid grid-cols-2 gap-2">
-              {subjects.map((sub) => {
-                const c = COLOR_STYLES[sub.color];
-                const selected = activePickerEntry?.subjectId === sub.id;
-                return (
-                  <button
-                    key={sub.id}
-                    type="button"
-                    onClick={() => {
-                      onSetCell(pickerCell.day, pickerCell.slotId, sub.id);
-                      setPickerCell(null);
-                    }}
-                    className={`ink-btn flex items-center justify-between px-3 py-2.5 text-left ${c.bg} ${c.text} ${
-                      selected ? 'ring-2 ring-ink' : ''
-                    }`}
-                  >
-                    <span className="font-hand text-lg font-bold">{sub.code}</span>
-                    {selected && <Check className="h-4 w-4 stroke-[3]" />}
-                  </button>
-                );
-              })}
-            </div>
-
-            <button
-              type="button"
-              onClick={() => {
-                onSetCell(pickerCell.day, pickerCell.slotId, null);
-                setPickerCell(null);
-              }}
-              className="ink-btn mt-3 w-full bg-white py-2 text-xs font-extrabold text-coral-deep hover:bg-coral-soft"
-            >
-              Clear Slot (Free Period)
-            </button>
-          </div>
-        </div>
-      )}
-
-      {/* Add Time Slot Modal */}
-      {slotModalOpen && (
-        <div
-          className="fixed inset-0 z-50 flex items-center justify-center bg-black/45 p-4 backdrop-blur-[2px]"
-          onClick={() => setSlotModalOpen(false)}
-        >
-          <form
-            onSubmit={handleAddSlotSubmit}
-            className="animate-pop ink-card w-full max-w-sm p-5"
-            onClick={(e) => e.stopPropagation()}
-          >
-            <div className="flex items-center justify-between">
-              <h3 className="font-hand text-2xl font-bold">Add Time Slot</h3>
-              <button
-                type="button"
-                onClick={() => setSlotModalOpen(false)}
-                className="rounded-lg border-2 border-ink p-1 hover:bg-coral"
-              >
-                <X className="h-4 w-4" />
-              </button>
-            </div>
-            <div className="mt-4 grid grid-cols-2 gap-3">
-              <div>
-                <label className="text-xs font-bold uppercase text-muted">Start</label>
-                <input
-                  type="time"
-                  required
-                  value={newStart}
-                  onChange={(e) => setNewStart(e.target.value)}
-                  className="mt-1 w-full rounded-lg border-2 border-ink bg-white px-2.5 py-2 text-sm font-bold"
-                />
-              </div>
-              <div>
-                <label className="text-xs font-bold uppercase text-muted">End</label>
-                <input
-                  type="time"
-                  required
-                  value={newEnd}
-                  onChange={(e) => setNewEnd(e.target.value)}
-                  className="mt-1 w-full rounded-lg border-2 border-ink bg-white px-2.5 py-2 text-sm font-bold"
-                />
-              </div>
-            </div>
-            <button
-              type="submit"
-              className="ink-btn mt-4 w-full bg-highlight py-2.5 text-sm font-extrabold"
-            >
-              Add Slot to Grid
-            </button>
-          </form>
-        </div>
-      )}
-
-      {/* Generate Custom Classes-Per-Day Modal */}
-      {genOpen && (
-        <div
-          className="fixed inset-0 z-50 flex items-center justify-center bg-black/45 p-4 backdrop-blur-[2px]"
-          onClick={() => setGenOpen(false)}
-        >
-          <form
-            onSubmit={(e) => {
-              e.preventDefault();
-              onGenerateSlots(previewGeneratedSlots, genReplace);
-              setGenOpen(false);
-            }}
-            className="animate-pop ink-card max-h-[88vh] w-full max-w-md overflow-y-auto p-5"
-            onClick={(e) => e.stopPropagation()}
-          >
-            <div className="flex items-center justify-between">
-              <h3 className="font-hand text-2xl font-bold">Setup Classes Per Day</h3>
-              <button
-                type="button"
-                onClick={() => setGenOpen(false)}
+                onClick={() => setCopySource(null)}
                 className="rounded-lg border-2 border-ink p-1 hover:bg-coral"
               >
                 <X className="h-4 w-4" />
               </button>
             </div>
             <p className="mt-1 text-xs text-muted">
-              Choose how many classes you have per day and auto-generate custom timings.
+              Quickly copy all {entriesByDay[copySource].length} class(es) &amp; timings to
+              selected days.
             </p>
-
-            <div className="mt-4 grid grid-cols-2 gap-3">
-              <div>
-                <label className="text-xs font-bold uppercase text-muted">
-                  Classes Per Day
-                </label>
-                <input
-                  type="number"
-                  min={1}
-                  max={15}
-                  required
-                  value={genCount}
-                  onChange={(e) => setGenCount(Math.min(15, Math.max(1, Number(e.target.value) || 1)))}
-                  className="mt-1 w-full rounded-lg border-2 border-ink bg-white px-3 py-2 text-sm font-extrabold"
-                />
-              </div>
-              <div>
-                <label className="text-xs font-bold uppercase text-muted">
-                  First Class Start
-                </label>
-                <input
-                  type="time"
-                  required
-                  value={genStart}
-                  onChange={(e) => setGenStart(e.target.value)}
-                  className="mt-1 w-full rounded-lg border-2 border-ink bg-white px-3 py-2 text-sm font-bold"
-                />
-              </div>
-              <div>
-                <label className="text-xs font-bold uppercase text-muted">
-                  Duration (mins)
-                </label>
-                <input
-                  type="number"
-                  min={15}
-                  max={240}
-                  required
-                  value={genDuration}
-                  onChange={(e) => setGenDuration(Number(e.target.value) || 60)}
-                  className="mt-1 w-full rounded-lg border-2 border-ink bg-white px-3 py-2 text-sm font-bold"
-                />
-              </div>
-              <div>
-                <label className="text-xs font-bold uppercase text-muted">
-                  Break Between (mins)
-                </label>
-                <input
-                  type="number"
-                  min={0}
-                  max={120}
-                  required
-                  value={genGap}
-                  onChange={(e) => setGenGap(Math.max(0, Number(e.target.value) || 0))}
-                  className="mt-1 w-full rounded-lg border-2 border-ink bg-white px-3 py-2 text-sm font-bold"
-                />
-              </div>
-            </div>
-
-            {sortedSlots.length > 0 && (
-              <label className="mt-3 flex cursor-pointer items-center gap-2 rounded-lg border border-ink/25 bg-[#f8f6e8] px-3 py-2 text-xs font-bold text-ink">
-                <input
-                  type="checkbox"
-                  checked={genReplace}
-                  onChange={(e) => setGenReplace(e.target.checked)}
-                  className="h-4 w-4 accent-[#1d1f21]"
-                />
-                <span>Replace my existing {sortedSlots.length} time slot(s)</span>
-              </label>
-            )}
-
-            <div className="mt-4 rounded-xl border-2 border-dashed border-ink/25 bg-[#f9f7eb] p-3">
-              <p className="text-[11px] font-extrabold uppercase tracking-wider text-muted">
-                Preview ({previewGeneratedSlots.length} slots)
-              </p>
-              <div className="mt-2 flex flex-wrap gap-1.5">
-                {previewGeneratedSlots.map((sl, idx) => (
-                  <span
-                    key={`${sl.start}-${idx}`}
-                    className="rounded-md border border-ink/30 bg-white px-2 py-0.5 text-[11px] font-bold text-ink"
+            <div className="mt-4 grid grid-cols-3 gap-2">
+              {DAYS.filter((d) => d !== copySource).map((d) => {
+                const selected = copyTargets.includes(d);
+                return (
+                  <button
+                    key={d}
+                    type="button"
+                    onClick={() => toggleCopyTarget(d)}
+                    className={`ink-btn py-2 text-xs font-extrabold ${
+                      selected ? 'bg-highlight text-ink' : 'bg-white text-muted'
+                    }`}
                   >
-                    {formatTime12h(sl.start)} – {formatTime12h(sl.end)}
-                  </span>
-                ))}
-              </div>
+                    {d}
+                  </button>
+                );
+              })}
             </div>
-
+            <label className="mt-3 flex cursor-pointer items-center gap-2 text-xs font-bold text-ink">
+              <input
+                type="checkbox"
+                checked={copyReplace}
+                onChange={(e) => setCopyReplace(e.target.checked)}
+                className="h-4 w-4 accent-[#1d1f21]"
+              />
+              <span>Replace existing classes on selected days</span>
+            </label>
             <button
-              type="submit"
-              className="ink-btn mt-4 w-full bg-mint py-2.5 text-sm font-extrabold text-mint-deep"
+              type="button"
+              disabled={copyTargets.length === 0}
+              onClick={() => {
+                onCopyDayClasses(copySource, copyTargets, copyReplace);
+                setCopySource(null);
+              }}
+              className="ink-btn mt-4 w-full bg-mint py-2.5 text-sm font-extrabold text-mint-deep disabled:opacity-50"
             >
-              Create {previewGeneratedSlots.length} Time Slots
+              Copy to {copyTargets.length || 0} Day{copyTargets.length === 1 ? '' : 's'}
             </button>
-          </form>
+          </div>
         </div>
       )}
 
@@ -1016,14 +970,16 @@ Use short subject codes (max 8 chars, uppercase). Use null for free periods.`;
               </button>
             </div>
             <p className="mt-1 text-xs text-muted">
-              One line per day, comma-separated subjects. Use <code>-</code> for free
-              periods.
+              Each day can have different counts &amp; timings. Use inline times like{' '}
+              <code>09:30-10:30 SUB1</code> or just codes.
             </p>
             <textarea
               rows={7}
               value={pasteText}
               onChange={(e) => setPasteText(e.target.value)}
-              placeholder={"Mon: SUB1, SUB2, SUB3, -\nTue: SUB2, SUB4, SUB1, SUB3"}
+              placeholder={
+                'Mon: 09:00-10:00 SUB1, 10:15-11:15 SUB2\nTue: 11:00-12:00 SUB3\nWed: SUB1, SUB2, SUB4'
+              }
               className="mt-3 w-full rounded-xl border-2 border-ink bg-[#faf9f4] p-3 font-mono text-xs font-semibold focus:outline-none focus:ring-2 focus:ring-highlight"
             />
             <div className="mt-3 flex gap-2">

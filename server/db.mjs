@@ -83,9 +83,11 @@ export function initDatabase(customDbPath) {
       id TEXT PRIMARY KEY,
       user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
       day TEXT NOT NULL,
-      slot_id TEXT NOT NULL REFERENCES time_slots(id) ON DELETE CASCADE,
+      slot_id TEXT NOT NULL,
       subject_id TEXT NOT NULL REFERENCES subjects(id) ON DELETE CASCADE,
-      UNIQUE(user_id, day, slot_id)
+      start_time TEXT NOT NULL DEFAULT '09:00',
+      end_time TEXT NOT NULL DEFAULT '10:00',
+      label TEXT NOT NULL DEFAULT '9:00 AM'
     );
 
     CREATE TABLE IF NOT EXISTS attendance_logs (
@@ -105,6 +107,47 @@ export function initDatabase(customDbPath) {
     CREATE INDEX IF NOT EXISTS idx_timetable_user ON timetable_entries(user_id);
     CREATE INDEX IF NOT EXISTS idx_logs_user ON attendance_logs(user_id);
   `);
+
+  // Non-destructive migration for existing SQLite DBs created before day-wise timings
+  const ttCols = db.prepare('PRAGMA table_info(timetable_entries)').all();
+  if (ttCols.length > 0 && !ttCols.some((c) => c.name === 'start_time')) {
+    db.exec(`
+      ALTER TABLE timetable_entries ADD COLUMN start_time TEXT NOT NULL DEFAULT '09:00';
+      ALTER TABLE timetable_entries ADD COLUMN end_time TEXT NOT NULL DEFAULT '10:00';
+      ALTER TABLE timetable_entries ADD COLUMN label TEXT NOT NULL DEFAULT '9:00 AM';
+    `);
+    // Backfill timings from matching time_slots if present
+    db.exec(`
+      UPDATE timetable_entries
+      SET start_time = COALESCE((SELECT start_time FROM time_slots ts WHERE ts.id = timetable_entries.slot_id), start_time),
+          end_time = COALESCE((SELECT end_time FROM time_slots ts WHERE ts.id = timetable_entries.slot_id), end_time),
+          label = COALESCE((SELECT label FROM time_slots ts WHERE ts.id = timetable_entries.slot_id), label);
+    `);
+  }
+
+  // If old timetable_entries has FK on slot_id -> time_slots, rebuild table cleanly without that restrictive FK/UNIQUE
+  const fks = db.prepare('PRAGMA foreign_key_list(timetable_entries)').all();
+  if (fks.some((fk) => fk.table === 'time_slots')) {
+    db.exec('PRAGMA foreign_keys = OFF;');
+    db.exec(`
+      CREATE TABLE timetable_entries_new (
+        id TEXT PRIMARY KEY,
+        user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+        day TEXT NOT NULL,
+        slot_id TEXT NOT NULL,
+        subject_id TEXT NOT NULL REFERENCES subjects(id) ON DELETE CASCADE,
+        start_time TEXT NOT NULL DEFAULT '09:00',
+        end_time TEXT NOT NULL DEFAULT '10:00',
+        label TEXT NOT NULL DEFAULT '9:00 AM'
+      );
+      INSERT INTO timetable_entries_new (id, user_id, day, slot_id, subject_id, start_time, end_time, label)
+      SELECT id, user_id, day, slot_id, subject_id, start_time, end_time, label FROM timetable_entries;
+      DROP TABLE timetable_entries;
+      ALTER TABLE timetable_entries_new RENAME TO timetable_entries;
+      CREATE INDEX IF NOT EXISTS idx_timetable_user ON timetable_entries(user_id);
+    `);
+    db.exec('PRAGMA foreign_keys = ON;');
+  }
 
   return db;
 }

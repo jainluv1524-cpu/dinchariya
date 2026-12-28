@@ -228,8 +228,10 @@ export function createAppServer({ dbPath } = {}) {
 
     const timetable = db
       .prepare(
-        `SELECT id, day, slot_id AS slotId, subject_id AS subjectId
-         FROM timetable_entries WHERE user_id = ?`
+        `SELECT id, day, slot_id AS slotId, subject_id AS subjectId,
+                start_time AS start, end_time AS end, label
+         FROM timetable_entries WHERE user_id = ?
+         ORDER BY start_time ASC`
       )
       .all(userId);
 
@@ -653,6 +655,106 @@ export function createAppServer({ dbPath } = {}) {
           return sendJson(res, 200, buildDashboardPayload(userId));
         }
 
+        // DAY-WISE TIMETABLE CRUD (independent classes & timings per day!)
+        if (method === 'POST' && pathname === '/api/me/timetable/day-class') {
+          const body = await readJsonBody(req);
+          const day = String(body.day ?? '');
+          const subjectId = String(body.subjectId ?? '');
+          const start = String(body.start ?? '').trim();
+          const end = String(body.end ?? '').trim();
+
+          if (!VALID_DAYS.has(day) || !subjectId || !start || !end) {
+            return sendJson(res, 400, { error: 'Valid day, subjectId, start, and end time are required.' });
+          }
+          if (!db.prepare('SELECT 1 FROM subjects WHERE id = ? AND user_id = ?').get(subjectId, userId)) {
+            return sendJson(res, 403, { error: 'Forbidden: subject does not belong to your account.' });
+          }
+
+          const entryId = newId('tt');
+          const slotId = newId('slot');
+          db.prepare(
+            `INSERT INTO timetable_entries (id, user_id, day, slot_id, subject_id, start_time, end_time, label)
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?)`
+          ).run(entryId, userId, day, slotId, subjectId, start, end, formatTimeLabel(start));
+
+          return sendJson(res, 201, buildDashboardPayload(userId));
+        }
+
+        const dayClassMatch = matchPath('/api/me/timetable/day-class/:entryId', pathname);
+        if (dayClassMatch && method === 'PATCH') {
+          const existing = db
+            .prepare('SELECT * FROM timetable_entries WHERE id = ? AND user_id = ?')
+            .get(dayClassMatch.entryId, userId);
+          if (!existing) {
+            return sendJson(res, 404, { error: 'Timetable class not found in your account.' });
+          }
+
+          const body = await readJsonBody(req);
+          const day = body.day && VALID_DAYS.has(body.day) ? String(body.day) : existing.day;
+          const subjectId = body.subjectId ? String(body.subjectId) : existing.subject_id;
+          const start = typeof body.start === 'string' && body.start.trim() ? body.start.trim() : existing.start_time;
+          const end = typeof body.end === 'string' && body.end.trim() ? body.end.trim() : existing.end_time;
+
+          if (!db.prepare('SELECT 1 FROM subjects WHERE id = ? AND user_id = ?').get(subjectId, userId)) {
+            return sendJson(res, 403, { error: 'Forbidden: subject does not belong to your account.' });
+          }
+
+          db.prepare(
+            `UPDATE timetable_entries
+             SET day = ?, subject_id = ?, start_time = ?, end_time = ?, label = ?
+             WHERE id = ? AND user_id = ?`
+          ).run(day, subjectId, start, end, formatTimeLabel(start), dayClassMatch.entryId, userId);
+
+          return sendJson(res, 200, buildDashboardPayload(userId));
+        }
+
+        if (dayClassMatch && method === 'DELETE') {
+          const info = db
+            .prepare('DELETE FROM timetable_entries WHERE id = ? AND user_id = ?')
+            .run(dayClassMatch.entryId, userId);
+          if (info.changes === 0) {
+            return sendJson(res, 404, { error: 'Timetable class not found in your account.' });
+          }
+          return sendJson(res, 200, buildDashboardPayload(userId));
+        }
+
+        if (method === 'POST' && pathname === '/api/me/timetable/copy-day') {
+          const body = await readJsonBody(req);
+          const sourceDay = String(body.sourceDay ?? '');
+          const targetDays = Array.isArray(body.targetDays) ? body.targetDays.filter((d) => VALID_DAYS.has(d) && d !== sourceDay) : [];
+          const replace = body.replace !== false;
+
+          if (!VALID_DAYS.has(sourceDay) || targetDays.length === 0) {
+            return sendJson(res, 400, { error: 'Valid sourceDay and targetDays are required.' });
+          }
+
+          const srcRows = db
+            .prepare('SELECT subject_id, start_time, end_time, label FROM timetable_entries WHERE user_id = ? AND day = ? ORDER BY start_time ASC')
+            .all(userId, sourceDay);
+
+          db.exec('BEGIN');
+          try {
+            const ins = db.prepare(
+              `INSERT INTO timetable_entries (id, user_id, day, slot_id, subject_id, start_time, end_time, label)
+               VALUES (?, ?, ?, ?, ?, ?, ?, ?)`
+            );
+            for (const td of targetDays) {
+              if (replace) {
+                db.prepare('DELETE FROM timetable_entries WHERE user_id = ? AND day = ?').run(userId, td);
+              }
+              for (const row of srcRows) {
+                ins.run(newId('tt'), userId, td, newId('slot'), row.subject_id, row.start_time, row.end_time, row.label);
+              }
+            }
+            db.exec('COMMIT');
+          } catch (err) {
+            db.exec('ROLLBACK');
+            throw err;
+          }
+
+          return sendJson(res, 200, buildDashboardPayload(userId));
+        }
+
         // TIMETABLE CRUD (strictly own slots & subjects)
         if (method === 'PUT' && pathname === '/api/me/timetable/cell') {
           const body = await readJsonBody(req);
@@ -794,14 +896,20 @@ export function createAppServer({ dbPath } = {}) {
               slotIdMap.set(sl.id, realSlotId);
             }
 
+            const slotMap = new Map();
             for (const entry of incomingTT) {
               if (!VALID_DAYS.has(entry.day)) continue;
               const realSlotId = slotIdMap.get(entry.slotId);
               const realSubId = subByClientId.get(entry.subjectId);
               if (!realSlotId || !realSubId) continue;
+              const slRow = slotMap.get(entry.slotId) || incomingSlots.find((sl) => sl.id === entry.slotId);
+              const start = String(entry.start ?? slRow?.start ?? '09:00');
+              const end = String(entry.end ?? slRow?.end ?? '10:00');
+              const label = String(entry.label ?? slRow?.label ?? formatTimeLabel(start));
               db.prepare(
-                'INSERT OR REPLACE INTO timetable_entries (id, user_id, day, slot_id, subject_id) VALUES (?, ?, ?, ?, ?)'
-              ).run(newId('tt'), userId, entry.day, realSlotId, realSubId);
+                `INSERT INTO timetable_entries (id, user_id, day, slot_id, subject_id, start_time, end_time, label)
+                 VALUES (?, ?, ?, ?, ?, ?, ?, ?)`
+              ).run(newId('tt'), userId, entry.day, realSlotId, realSubId, start, end, label);
             }
             db.exec('COMMIT');
           } catch (err) {

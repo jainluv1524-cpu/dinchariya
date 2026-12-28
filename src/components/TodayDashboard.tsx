@@ -115,15 +115,27 @@ export const TodayDashboard: React.FC<TodayDashboardProps> = ({
     [subjects, targetPercent]
   );
 
-  // Classes scheduled for selectedDay sorted by slot start time
+  // Classes scheduled for selectedDay sorted by start time (supports independent day-wise timings!)
   const dayClasses = useMemo(() => {
     return timetable
       .filter((entry) => entry.day === selectedDay)
-      .map((entry) => ({
-        entry,
-        slot: slotMap.get(entry.slotId),
-        subject: subjectMap.get(entry.subjectId),
-      }))
+      .map((entry) => {
+        const fallback = slotMap.get(entry.slotId);
+        const slot: TimeSlot | undefined =
+          entry.start && entry.end
+            ? {
+                id: entry.slotId,
+                start: entry.start,
+                end: entry.end,
+                label: entry.label || formatTime12h(entry.start),
+              }
+            : fallback;
+        return {
+          entry,
+          slot,
+          subject: subjectMap.get(entry.subjectId),
+        };
+      })
       .filter((item): item is { entry: TimetableEntry; slot: TimeSlot; subject: Subject } =>
         Boolean(item.slot && item.subject)
       )

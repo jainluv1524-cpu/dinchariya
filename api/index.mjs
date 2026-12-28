@@ -93,11 +93,18 @@ async function ensureSchema(sql) {
           id TEXT PRIMARY KEY,
           user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
           day TEXT NOT NULL,
-          slot_id TEXT NOT NULL REFERENCES time_slots(id) ON DELETE CASCADE,
+          slot_id TEXT NOT NULL,
           subject_id TEXT NOT NULL REFERENCES subjects(id) ON DELETE CASCADE,
-          UNIQUE(user_id, day, slot_id)
+          start_time TEXT NOT NULL DEFAULT '09:00',
+          end_time TEXT NOT NULL DEFAULT '10:00',
+          label TEXT NOT NULL DEFAULT '9:00 AM'
         )
       `;
+      await sql`ALTER TABLE timetable_entries ADD COLUMN IF NOT EXISTS start_time TEXT NOT NULL DEFAULT '09:00'`;
+      await sql`ALTER TABLE timetable_entries ADD COLUMN IF NOT EXISTS end_time TEXT NOT NULL DEFAULT '10:00'`;
+      await sql`ALTER TABLE timetable_entries ADD COLUMN IF NOT EXISTS label TEXT NOT NULL DEFAULT '9:00 AM'`;
+      await sql`ALTER TABLE timetable_entries DROP CONSTRAINT IF EXISTS timetable_entries_slot_id_fkey`;
+      await sql`ALTER TABLE timetable_entries DROP CONSTRAINT IF EXISTS timetable_entries_user_id_day_slot_id_key`;
       await sql`
         CREATE TABLE IF NOT EXISTS attendance_logs (
           id TEXT PRIMARY KEY,
@@ -251,8 +258,10 @@ async function buildDashboardPayload(sql, userId) {
       FROM time_slots WHERE user_id = ${userId} ORDER BY start_time ASC
     `,
     sql`
-      SELECT id, day, slot_id AS "slotId", subject_id AS "subjectId"
+      SELECT id, day, slot_id AS "slotId", subject_id AS "subjectId",
+             start_time AS start, end_time AS end, label
       FROM timetable_entries WHERE user_id = ${userId}
+      ORDER BY start_time ASC
     `,
     sql`
       SELECT id, date, slot_id AS "slotId", subject_id AS "subjectId",
@@ -662,6 +671,93 @@ export default async function handler(req, res) {
         return sendJson(res, 200, await buildDashboardPayload(sql, userId));
       }
 
+      // DAY-WISE TIMETABLE CRUD (independent classes & timings per day!)
+      if (method === 'POST' && pathname === '/api/me/timetable/day-class') {
+        const body = await readJsonBody(req);
+        const day = String(body.day ?? '');
+        const subjectId = String(body.subjectId ?? '');
+        const start = String(body.start ?? '').trim();
+        const end = String(body.end ?? '').trim();
+
+        if (!VALID_DAYS.has(day) || !subjectId || !start || !end) {
+          return sendJson(res, 400, { error: 'Valid day, subjectId, start, and end time are required.' });
+        }
+        const subRows = await sql`SELECT 1 FROM subjects WHERE id = ${subjectId} AND user_id = ${userId}`;
+        if (subRows.length === 0) {
+          return sendJson(res, 403, { error: 'Forbidden: subject does not belong to your account.' });
+        }
+
+        await sql`
+          INSERT INTO timetable_entries (id, user_id, day, slot_id, subject_id, start_time, end_time, label)
+          VALUES (${newId('tt')}, ${userId}, ${day}, ${newId('slot')}, ${subjectId}, ${start}, ${end}, ${formatTimeLabel(start)})
+        `;
+        return sendJson(res, 201, await buildDashboardPayload(sql, userId));
+      }
+
+      const dayClassMatch = matchPath('/api/me/timetable/day-class/:entryId', pathname);
+      if (dayClassMatch && method === 'PATCH') {
+        const existingRows = await sql`
+          SELECT * FROM timetable_entries WHERE id = ${dayClassMatch.entryId} AND user_id = ${userId}
+        `;
+        const existing = existingRows[0];
+        if (!existing) return sendJson(res, 404, { error: 'Timetable class not found in your account.' });
+
+        const body = await readJsonBody(req);
+        const day = body.day && VALID_DAYS.has(body.day) ? String(body.day) : existing.day;
+        const subjectId = body.subjectId ? String(body.subjectId) : existing.subject_id;
+        const start = typeof body.start === 'string' && body.start.trim() ? body.start.trim() : existing.start_time;
+        const end = typeof body.end === 'string' && body.end.trim() ? body.end.trim() : existing.end_time;
+
+        const subRows = await sql`SELECT 1 FROM subjects WHERE id = ${subjectId} AND user_id = ${userId}`;
+        if (subRows.length === 0) {
+          return sendJson(res, 403, { error: 'Forbidden: subject does not belong to your account.' });
+        }
+
+        await sql`
+          UPDATE timetable_entries
+          SET day = ${day}, subject_id = ${subjectId}, start_time = ${start}, end_time = ${end}, label = ${formatTimeLabel(start)}
+          WHERE id = ${dayClassMatch.entryId} AND user_id = ${userId}
+        `;
+        return sendJson(res, 200, await buildDashboardPayload(sql, userId));
+      }
+
+      if (dayClassMatch && method === 'DELETE') {
+        const deleted = await sql`
+          DELETE FROM timetable_entries WHERE id = ${dayClassMatch.entryId} AND user_id = ${userId} RETURNING id
+        `;
+        if (deleted.length === 0) return sendJson(res, 404, { error: 'Timetable class not found in your account.' });
+        return sendJson(res, 200, await buildDashboardPayload(sql, userId));
+      }
+
+      if (method === 'POST' && pathname === '/api/me/timetable/copy-day') {
+        const body = await readJsonBody(req);
+        const sourceDay = String(body.sourceDay ?? '');
+        const targetDays = Array.isArray(body.targetDays) ? body.targetDays.filter((d) => VALID_DAYS.has(d) && d !== sourceDay) : [];
+        const replace = body.replace !== false;
+
+        if (!VALID_DAYS.has(sourceDay) || targetDays.length === 0) {
+          return sendJson(res, 400, { error: 'Valid sourceDay and targetDays are required.' });
+        }
+
+        const srcRows = await sql`
+          SELECT subject_id, start_time, end_time, label
+          FROM timetable_entries WHERE user_id = ${userId} AND day = ${sourceDay}
+          ORDER BY start_time ASC
+        `;
+        for (const td of targetDays) {
+          if (replace) {
+            await sql`DELETE FROM timetable_entries WHERE user_id = ${userId} AND day = ${td}`;
+          }
+          for (const row of srcRows) {
+            await sql`
+              INSERT INTO timetable_entries (id, user_id, day, slot_id, subject_id, start_time, end_time, label)
+              VALUES (${newId('tt')}, ${userId}, ${td}, ${newId('slot')}, ${row.subject_id}, ${row.start_time}, ${row.end_time}, ${row.label})
+            `;
+          }
+        }
+        return sendJson(res, 200, await buildDashboardPayload(sql, userId));
+      }
+
       // TIMETABLE CRUD
       if (method === 'PUT' && pathname === '/api/me/timetable/cell') {
         const body = await readJsonBody(req);
@@ -790,10 +886,13 @@ export default async function handler(req, res) {
           const realSlotId = slotIdMap.get(entry.slotId);
           const realSubId = subByClientId.get(entry.subjectId);
           if (!realSlotId || !realSubId) continue;
+          const slRow = incomingSlots.find((sl) => sl.id === entry.slotId);
+          const start = String(entry.start ?? slRow?.start ?? '09:00');
+          const end = String(entry.end ?? slRow?.end ?? '10:00');
+          const label = String(entry.label ?? slRow?.label ?? formatTimeLabel(start));
           await sql`
-            INSERT INTO timetable_entries (id, user_id, day, slot_id, subject_id)
-            VALUES (${newId('tt')}, ${userId}, ${entry.day}, ${realSlotId}, ${realSubId})
-            ON CONFLICT (user_id, day, slot_id) DO UPDATE SET subject_id = EXCLUDED.subject_id
+            INSERT INTO timetable_entries (id, user_id, day, slot_id, subject_id, start_time, end_time, label)
+            VALUES (${newId('tt')}, ${userId}, ${entry.day}, ${realSlotId}, ${realSubId}, ${start}, ${end}, ${label})
           `;
         }
 

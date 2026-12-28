@@ -249,6 +249,52 @@ async function runTests() {
       );
     });
 
+    await test('Student B adds independent day-wise classes (different counts & times per day)', async () => {
+      const addMon1 = await req(baseUrl, '/api/me/timetable/day-class', {
+        method: 'POST',
+        cookie: cookieB,
+        body: { day: 'Mon', subjectId: userBSubId, start: '09:30', end: '10:30' },
+      });
+      assert.equal(addMon1.status, 201);
+      const monEntryId = addMon1.json.timetable.find((e) => e.start === '09:30').id;
+
+      // Update Monday's class timing independently without affecting other days
+      const patchRes = await req(baseUrl, `/api/me/timetable/day-class/${monEntryId}`, {
+        method: 'PATCH',
+        cookie: cookieB,
+        body: { start: '10:15', end: '11:45' },
+      });
+      assert.equal(patchRes.status, 200);
+      assert.equal(patchRes.json.timetable.find((e) => e.id === monEntryId).start, '10:15');
+
+      // Copy Monday's schedule to Wed & Fri
+      const copyRes = await req(baseUrl, '/api/me/timetable/copy-day', {
+        method: 'POST',
+        cookie: cookieB,
+        body: { sourceDay: 'Mon', targetDays: ['Wed', 'Fri'], replace: true },
+      });
+      assert.equal(copyRes.status, 200);
+      assert.equal(copyRes.json.timetable.filter((e) => e.day === 'Wed').length, 2);
+      assert.equal(copyRes.json.timetable.filter((e) => e.day === 'Fri').length, 2);
+
+      // Student A cannot edit/delete Student B's day-wise class or add using B's subject
+      assert.equal(
+        (await req(baseUrl, `/api/me/timetable/day-class/${monEntryId}`, {
+          method: 'DELETE',
+          cookie: cookieA,
+        })).status,
+        404
+      );
+      assert.equal(
+        (await req(baseUrl, '/api/me/timetable/day-class', {
+          method: 'POST',
+          cookie: cookieA,
+          body: { day: 'Tue', subjectId: userBSubId, start: '09:00', end: '10:00' },
+        })).status,
+        403
+      );
+    });
+
     await test('Student B data remains completely untouched after Student A attacks', async () => {
       const dash = await req(baseUrl, '/api/me/dashboard', { cookie: cookieB });
       assert.equal(dash.status, 200);

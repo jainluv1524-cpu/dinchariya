@@ -39,6 +39,9 @@ export interface TimetableEntry {
   day: DayOfWeek;
   slotId: string;
   subjectId: string;
+  start?: string;
+  end?: string;
+  label?: string;
 }
 
 export interface AttendanceLog {

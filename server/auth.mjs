@@ -47,15 +47,19 @@ export function parseCookies(cookieHeader) {
 }
 
 export function buildSessionCookie(rawToken, maxAgeSec = 7 * 24 * 60 * 60) {
-  const secure = process.env.NODE_ENV === 'production' ? '; Secure' : '';
+  const isCrossOrigin = process.env.COOKIE_SAMESITE === 'none';
+  const sameSite = isCrossOrigin ? 'None' : 'Lax';
+  const secure = isCrossOrigin || process.env.NODE_ENV === 'production' ? '; Secure' : '';
   return `${SESSION_COOKIE_NAME}=${encodeURIComponent(
     rawToken
-  )}; HttpOnly; SameSite=Lax; Path=/; Max-Age=${maxAgeSec}${secure}`;
+  )}; HttpOnly; SameSite=${sameSite}; Path=/; Max-Age=${maxAgeSec}${secure}`;
 }
 
 export function buildClearSessionCookie() {
-  const secure = process.env.NODE_ENV === 'production' ? '; Secure' : '';
-  return `${SESSION_COOKIE_NAME}=; HttpOnly; SameSite=Lax; Path=/; Max-Age=0${secure}`;
+  const isCrossOrigin = process.env.COOKIE_SAMESITE === 'none';
+  const sameSite = isCrossOrigin ? 'None' : 'Lax';
+  const secure = isCrossOrigin || process.env.NODE_ENV === 'production' ? '; Secure' : '';
+  return `${SESSION_COOKIE_NAME}=; HttpOnly; SameSite=${sameSite}; Path=/; Max-Age=0${secure}`;
 }
 
 export function sanitizeEmail(email) {

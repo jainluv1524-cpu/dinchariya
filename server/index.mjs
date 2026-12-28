@@ -1,5 +1,7 @@
 import http from 'node:http';
-import { URL } from 'node:url';
+import fs from 'node:fs';
+import path from 'node:path';
+import { fileURLToPath, URL } from 'node:url';
 import {
   initDatabase,
   insertDefaultSlotsForUser,
@@ -18,6 +20,68 @@ import {
   sanitizeEmail,
   verifyPassword,
 } from './auth.mjs';
+
+const __dirname = path.dirname(fileURLToPath(import.meta.url));
+const DIST_DIR = path.resolve(__dirname, '..', 'dist');
+
+const MIME_TYPES = {
+  '.html': 'text/html; charset=utf-8',
+  '.js': 'application/javascript; charset=utf-8',
+  '.mjs': 'application/javascript; charset=utf-8',
+  '.css': 'text/css; charset=utf-8',
+  '.json': 'application/json; charset=utf-8',
+  '.svg': 'image/svg+xml',
+  '.png': 'image/png',
+  '.jpg': 'image/jpeg',
+  '.jpeg': 'image/jpeg',
+  '.webp': 'image/webp',
+  '.ico': 'image/x-icon',
+  '.woff2': 'font/woff2',
+};
+
+const ALLOWED_ORIGINS = new Set(
+  (process.env.ALLOWED_ORIGINS || '')
+    .split(',')
+    .map((s) => s.trim())
+    .filter(Boolean)
+);
+
+function getCorsHeaders(req) {
+  const origin = req.headers.origin;
+  if (!origin || !ALLOWED_ORIGINS.has(origin)) return {};
+  return {
+    'Access-Control-Allow-Origin': origin,
+    'Access-Control-Allow-Credentials': 'true',
+    'Access-Control-Allow-Headers': 'Content-Type',
+    'Access-Control-Allow-Methods': 'GET, POST, PUT, PATCH, DELETE, OPTIONS',
+    Vary: 'Origin',
+  };
+}
+
+function tryServeStatic(res, pathname) {
+  if (!fs.existsSync(DIST_DIR)) return false;
+  const safePath = path.normalize(pathname).replace(/^(\.\.[/\\])+/, '');
+  let filePath = path.join(DIST_DIR, safePath === '/' ? 'index.html' : safePath);
+
+  if (!filePath.startsWith(DIST_DIR)) return false;
+  if (!fs.existsSync(filePath) || fs.statSync(filePath).isDirectory()) {
+    // SPA fallback for client routes
+    if (path.extname(safePath)) return false;
+    filePath = path.join(DIST_DIR, 'index.html');
+    if (!fs.existsSync(filePath)) return false;
+  }
+
+  const ext = path.extname(filePath).toLowerCase();
+  res.writeHead(200, {
+    'Content-Type': MIME_TYPES[ext] || 'application/octet-stream',
+    'X-Content-Type-Options': 'nosniff',
+    'X-Frame-Options': 'DENY',
+    'Referrer-Policy': 'same-origin',
+    'Cache-Control': ext === '.html' ? 'no-cache' : 'public, max-age=31536000, immutable',
+  });
+  fs.createReadStream(filePath).pipe(res);
+  return true;
+}
 
 const VALID_STATUSES = new Set(['present', 'absent', 'cancelled']);
 const VALID_COLORS = new Set(['sky', 'peach', 'mint', 'lavender', 'coral', 'highlight']);
@@ -201,6 +265,23 @@ export function createAppServer({ dbPath } = {}) {
     const url = new URL(req.url || '/', `http://${req.headers.host || 'localhost'}`);
     const pathname = url.pathname;
     const method = (req.method || 'GET').toUpperCase();
+    const corsHeaders = getCorsHeaders(req);
+
+    if (method === 'OPTIONS' && pathname.startsWith('/api/')) {
+      res.writeHead(204, corsHeaders);
+      res.end();
+      return;
+    }
+
+    // Wrap sendJson locally via response header attachment when CORS applies
+    if (Object.keys(corsHeaders).length > 0) {
+      for (const [k, v] of Object.entries(corsHeaders)) res.setHeader(k, v);
+    }
+
+    // Serve built frontend static files when not hitting /api/*
+    if ((method === 'GET' || method === 'HEAD') && !pathname.startsWith('/api/')) {
+      if (tryServeStatic(res, pathname)) return;
+    }
 
     try {
       if (method === 'GET' && pathname === '/api/health') {
@@ -736,8 +817,9 @@ export function createAppServer({ dbPath } = {}) {
 
 if (process.argv[1] && process.argv[1].endsWith('index.mjs')) {
   const port = Number(process.env.PORT || 3001);
+  const host = process.env.HOST || '0.0.0.0';
   const server = createAppServer();
-  server.listen(port, '127.0.0.1', () => {
-    console.log(`DinChariya Student API listening on http://127.0.0.1:${port}`);
+  server.listen(port, host, () => {
+    console.log(`DinChariya Student API listening on http://${host}:${port}`);
   });
 }

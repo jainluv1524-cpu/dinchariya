@@ -16,8 +16,10 @@ export class ApiError extends Error {
   }
 }
 
+const API_BASE = (import.meta.env.VITE_API_BASE || '').replace(/\/+$/, '');
+
 async function request<T>(path: string, options: RequestInit = {}): Promise<T> {
-  const res = await fetch(path, {
+  const res = await fetch(`${API_BASE}${path}`, {
     ...options,
     credentials: 'include',
     cache: 'no-store',
@@ -29,6 +31,12 @@ async function request<T>(path: string, options: RequestInit = {}): Promise<T> {
 
   const data = await res.json().catch(() => ({}));
   if (!res.ok) {
+    if (res.status === 404 && !data?.error) {
+      throw new ApiError(
+        'Backend API not reachable (404). Make sure the Node API server is deployed and VITE_API_BASE is configured (or deploy frontend + server together on Render/Railway).',
+        404
+      );
+    }
     throw new ApiError(data?.error || `Request failed (${res.status})`, res.status);
   }
   return data as T;

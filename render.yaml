@@ -1,0 +1,14 @@
+services:
+  - type: web
+    name: dinchariya
+    runtime: node
+    plan: free
+    buildCommand: npm install && npm run build
+    startCommand: npm start
+    envVars:
+      - key: NODE_VERSION
+        value: 22.13.0
+      - key: NODE_ENV
+        value: production
+      - key: DINCHARIYA_DB_PATH
+        value: /tmp/dinchariya.db

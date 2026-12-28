@@ -1,0 +1,143 @@
+import {
+  AttendanceStatus,
+  AuthUser,
+  DayOfWeek,
+  StudentDashboardResponse,
+  Subject,
+  TimeSlot,
+  TimetableEntry,
+} from '../types';
+
+export class ApiError extends Error {
+  status: number;
+  constructor(message: string, status: number) {
+    super(message);
+    this.status = status;
+  }
+}
+
+async function request<T>(path: string, options: RequestInit = {}): Promise<T> {
+  const res = await fetch(path, {
+    ...options,
+    credentials: 'include',
+    cache: 'no-store',
+    headers: {
+      'Content-Type': 'application/json',
+      ...(options.headers ?? {}),
+    },
+  });
+
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) {
+    throw new ApiError(data?.error || `Request failed (${res.status})`, res.status);
+  }
+  return data as T;
+}
+
+export const api = {
+  // Auth
+  me: () => request<{ user: AuthUser }>('/api/auth/me'),
+  login: (email: string, password: string) =>
+    request<{ user: AuthUser }>('/api/auth/login', {
+      method: 'POST',
+      body: JSON.stringify({ email, password }),
+    }),
+  register: (payload: {
+    fullName: string;
+    email: string;
+    password: string;
+    rollNumber: string;
+    className: string;
+    branch: string;
+    semester: number;
+  }) =>
+    request<{ user: AuthUser }>('/api/auth/register', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+  logout: () => request<{ ok: boolean }>('/api/auth/logout', { method: 'POST' }),
+
+  // Personal dashboard & anti-IDOR route
+  getMyDashboard: (querySuffix = '') =>
+    request<StudentDashboardResponse>(`/api/me/dashboard${querySuffix}`),
+  getStudentAttendance: (studentId: string) =>
+    request<StudentDashboardResponse>(
+      `/api/students/${encodeURIComponent(studentId)}/attendance`
+    ),
+  updateMySettings: (payload: {
+    fullName?: string;
+    rollNumber?: string;
+    className?: string;
+    branch?: string;
+    semester?: number;
+    targetPercent?: number;
+  }) =>
+    request<{ user: AuthUser }>('/api/me/settings', {
+      method: 'PATCH',
+      body: JSON.stringify(payload),
+    }),
+
+  // Subjects CRUD
+  addSubject: (subject: Omit<Subject, 'id'>) =>
+    request<{ subject: Subject }>('/api/me/subjects', {
+      method: 'POST',
+      body: JSON.stringify(subject),
+    }),
+  updateSubject: (id: string, patch: Partial<Subject>) =>
+    request<{ subject: Subject }>(`/api/me/subjects/${encodeURIComponent(id)}`, {
+      method: 'PATCH',
+      body: JSON.stringify(patch),
+    }),
+  deleteSubject: (id: string) =>
+    request<{ ok: boolean }>(`/api/me/subjects/${encodeURIComponent(id)}`, {
+      method: 'DELETE',
+    }),
+
+  // Attendance marking & undo
+  markAttendance: (payload: {
+    subjectId: string;
+    slotId: string;
+    date: string;
+    status: AttendanceStatus;
+  }) =>
+    request<StudentDashboardResponse & { logId: string }>('/api/me/attendance', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+  undoAttendance: (logId: string) =>
+    request<StudentDashboardResponse>(`/api/me/attendance/${encodeURIComponent(logId)}`, {
+      method: 'DELETE',
+    }),
+
+  // Timetable CRUD
+  setTimetableCell: (day: DayOfWeek, slotId: string, subjectId: string | null) =>
+    request<StudentDashboardResponse>('/api/me/timetable/cell', {
+      method: 'PUT',
+      body: JSON.stringify({ day, slotId, subjectId }),
+    }),
+  addTimeSlot: (start: string, end: string) =>
+    request<StudentDashboardResponse>('/api/me/timetable/slots', {
+      method: 'POST',
+      body: JSON.stringify({ start, end }),
+    }),
+  deleteTimeSlot: (slotId: string) =>
+    request<StudentDashboardResponse>(
+      `/api/me/timetable/slots/${encodeURIComponent(slotId)}`,
+      { method: 'DELETE' }
+    ),
+  bulkImportTimetable: (data: {
+    subjects: Subject[];
+    timeSlots: TimeSlot[];
+    timetable: TimetableEntry[];
+  }) =>
+    request<StudentDashboardResponse>('/api/me/timetable/bulk', {
+      method: 'POST',
+      body: JSON.stringify(data),
+    }),
+
+  // Clear personal register
+  resetAccount: () =>
+    request<StudentDashboardResponse>('/api/me/reset', {
+      method: 'POST',
+    }),
+};

@@ -1,0 +1,561 @@
+import { useCallback, useEffect, useMemo, useState } from 'react';
+import { Lock, RotateCcw, ShieldAlert } from 'lucide-react';
+import {
+  AppState,
+  AttendanceStatus,
+  AuthUser,
+  DayOfWeek,
+  StudentDashboardResponse,
+  Subject,
+  TabId,
+  TimeSlot,
+  TimetableEntry,
+} from './types';
+import { api, ApiError } from './api/client';
+import { calculateBunkVerdict } from './utils/attendance';
+import { Header } from './components/Header';
+import { TodayDashboard } from './components/TodayDashboard';
+import { SubjectsView } from './components/SubjectsView';
+import { TimetableView } from './components/TimetableView';
+import { TripSimulatorView } from './components/TripSimulatorView';
+import { SettingsModal } from './components/SettingsModal';
+import { ShareCardModal } from './components/ShareCardModal';
+import { AuthGate } from './components/AuthGate';
+
+const EMPTY_STATE: AppState = {
+  subjects: [],
+  timeSlots: [],
+  timetable: [],
+  logs: [],
+  settings: {
+    studentName: '',
+    targetPercent: 75,
+    notificationsEnabled: false,
+    includeSaturdayInTrip: false,
+  },
+};
+
+export function App() {
+  const [authUser, setAuthUser] = useState<AuthUser | null>(null);
+  const [authLoading, setAuthLoading] = useState(true);
+  const [dashboard, setDashboard] = useState<StudentDashboardResponse | null>(null);
+  const [dataError, setDataError] = useState<{ status?: number; message: string } | null>(null);
+
+  const [activeTab, setActiveTab] = useState<TabId>('today');
+  const [settingsOpen, setSettingsOpen] = useState(false);
+  const [shareOpen, setShareOpen] = useState(false);
+  const [toast, setToast] = useState<{ message: string; undoLogId?: string } | null>(null);
+
+  const [includeSaturday, setIncludeSaturday] = useState(false);
+  const [notificationsEnabled, setNotificationsEnabled] = useState(false);
+  const [geminiApiKey, setGeminiApiKey] = useState('');
+
+  const showToast = useCallback((message: string, undoLogId?: string) => {
+    setToast({ message, undoLogId });
+  }, []);
+
+  useEffect(() => {
+    if (!toast) return;
+    const t = setTimeout(() => setToast(null), 3500);
+    return () => clearTimeout(t);
+  }, [toast]);
+
+  const loadDashboard = useCallback(async (user: AuthUser) => {
+    setDataError(null);
+    try {
+      const params = new URLSearchParams(window.location.search);
+      const urlStudentId = params.get('studentId') || params.get('userId');
+      const pathMatch = window.location.pathname.match(/^\/students\/([^/]+)/);
+      const requestedId = pathMatch ? decodeURIComponent(pathMatch[1]) : urlStudentId;
+
+      const res =
+        requestedId && requestedId !== user.id
+          ? await api.getStudentAttendance(requestedId)
+          : await api.getMyDashboard(window.location.search);
+
+      setDashboard(res);
+      setAuthUser(res.user);
+    } catch (err) {
+      if (err instanceof ApiError && err.status === 401) {
+        setAuthUser(null);
+        setDashboard(null);
+        return;
+      }
+      setDataError({
+        status: err instanceof ApiError ? err.status : undefined,
+        message: err instanceof ApiError ? err.message : 'Failed to load your register.',
+      });
+    }
+  }, []);
+
+  const verifySession = useCallback(async () => {
+    setAuthLoading(true);
+    try {
+      const res = await api.me();
+      setAuthUser(res.user);
+      await loadDashboard(res.user);
+    } catch {
+      setAuthUser(null);
+      setDashboard(null);
+    } finally {
+      setAuthLoading(false);
+    }
+  }, [loadDashboard]);
+
+  useEffect(() => {
+    verifySession();
+    const onPageShow = (e: PageTransitionEvent) => {
+      if (e.persisted) verifySession();
+    };
+    const onPopState = () => {
+      verifySession();
+    };
+    window.addEventListener('pageshow', onPageShow);
+    window.addEventListener('popstate', onPopState);
+    return () => {
+      window.removeEventListener('pageshow', onPageShow);
+      window.removeEventListener('popstate', onPopState);
+    };
+  }, [verifySession]);
+
+  const handleAuthenticated = async (user: AuthUser) => {
+    setAuthUser(user);
+    setDataError(null);
+    setActiveTab('today');
+    if (window.location.search || window.location.pathname !== '/') {
+      window.history.replaceState({}, '', '/');
+    }
+    await loadDashboard(user);
+  };
+
+  const handleLogout = async () => {
+    try {
+      await api.logout();
+    } catch {
+      // Clear local state regardless
+    }
+    setAuthUser(null);
+    setDashboard(null);
+    setDataError(null);
+    setSettingsOpen(false);
+    setShareOpen(false);
+    setGeminiApiKey('');
+    window.history.replaceState({}, '', '/');
+  };
+
+  const refreshAfterError = (err: unknown) => {
+    if (err instanceof ApiError && err.status === 401) {
+      setAuthUser(null);
+      setDashboard(null);
+      return;
+    }
+    showToast(err instanceof ApiError ? err.message : 'Something went wrong.');
+  };
+
+  // Attendance marking & undo (persisted to student's private SQLite rows)
+  const handleMarkClass = async ({
+    subjectId,
+    slotId,
+    date,
+    status,
+  }: {
+    subjectId: string;
+    slotId: string;
+    date: string;
+    status: AttendanceStatus;
+  }) => {
+    try {
+      const res = await api.markAttendance({ subjectId, slotId, date, status });
+      setDashboard(res);
+      const code = res.subjects.find((s) => s.id === subjectId)?.code ?? 'Class';
+      const label =
+        status === 'present'
+          ? 'Haan (Present)'
+          : status === 'absent'
+            ? 'Nahi (Absent)'
+            : 'Cancelled';
+      showToast(`${code} marked ${label}`, res.logId);
+    } catch (err) {
+      refreshAfterError(err);
+    }
+  };
+
+  const handleUndoLog = async (logId: string) => {
+    try {
+      const res = await api.undoAttendance(logId);
+      setDashboard(res);
+      showToast('Entry undone');
+    } catch (err) {
+      refreshAfterError(err);
+    }
+  };
+
+  const handleQuickMarkSubject = (subjectId: string, status: 'present' | 'absent') => {
+    const now = new Date();
+    const todayISO = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(
+      2,
+      '0'
+    )}-${String(now.getDate()).padStart(2, '0')}`;
+    handleMarkClass({
+      subjectId,
+      slotId: `extra-${Date.now()}`,
+      date: todayISO,
+      status,
+    });
+  };
+
+  // Subject CRUD
+  const handleAddSubject = async (subject: Omit<Subject, 'id'>) => {
+    try {
+      const res = await api.addSubject(subject);
+      setDashboard((prev) =>
+        prev ? { ...prev, subjects: [...prev.subjects, res.subject] } : prev
+      );
+      showToast(`${res.subject.code} added to your register`);
+    } catch (err) {
+      refreshAfterError(err);
+    }
+  };
+
+  const handleUpdateSubject = async (id: string, patch: Partial<Subject>) => {
+    try {
+      const res = await api.updateSubject(id, patch);
+      setDashboard((prev) =>
+        prev
+          ? {
+              ...prev,
+              subjects: prev.subjects.map((s) => (s.id === id ? res.subject : s)),
+            }
+          : prev
+      );
+      showToast('Subject updated');
+    } catch (err) {
+      refreshAfterError(err);
+    }
+  };
+
+  const handleDeleteSubject = async (id: string) => {
+    try {
+      await api.deleteSubject(id);
+      setDashboard((prev) =>
+        prev
+          ? {
+              ...prev,
+              subjects: prev.subjects.filter((s) => s.id !== id),
+              timetable: prev.timetable.filter((t) => t.subjectId !== id),
+              logs: prev.logs.filter((l) => l.subjectId !== id),
+            }
+          : prev
+      );
+      showToast('Subject removed');
+    } catch (err) {
+      refreshAfterError(err);
+    }
+  };
+
+  // Timetable CRUD
+  const handleSetCell = async (day: DayOfWeek, slotId: string, subjectId: string | null) => {
+    try {
+      const res = await api.setTimetableCell(day, slotId, subjectId);
+      setDashboard(res);
+    } catch (err) {
+      refreshAfterError(err);
+    }
+  };
+
+  const handleAddSlot = async (start: string, end: string) => {
+    try {
+      const res = await api.addTimeSlot(start, end);
+      setDashboard(res);
+      showToast('Time slot added');
+    } catch (err) {
+      refreshAfterError(err);
+    }
+  };
+
+  const handleDeleteSlot = async (slotId: string) => {
+    try {
+      const res = await api.deleteTimeSlot(slotId);
+      setDashboard(res);
+      showToast('Time slot removed');
+    } catch (err) {
+      refreshAfterError(err);
+    }
+  };
+
+  const handleBulkImport = async (data: {
+    subjects: Subject[];
+    timeSlots: TimeSlot[];
+    timetable: TimetableEntry[];
+  }) => {
+    try {
+      const res = await api.bulkImportTimetable(data);
+      setDashboard(res);
+      showToast('Timetable imported to your account!');
+    } catch (err) {
+      refreshAfterError(err);
+    }
+  };
+
+  const handleUpdateProfile = async (patch: {
+    fullName?: string;
+    rollNumber?: string;
+    className?: string;
+    branch?: string;
+    semester?: number;
+    targetPercent?: number;
+    geminiApiKey?: string;
+    notificationsEnabled?: boolean;
+  }) => {
+    if (patch.geminiApiKey !== undefined) setGeminiApiKey(patch.geminiApiKey);
+    if (patch.notificationsEnabled !== undefined) {
+      setNotificationsEnabled(patch.notificationsEnabled);
+    }
+
+    const serverPatch = {
+      fullName: patch.fullName,
+      rollNumber: patch.rollNumber,
+      className: patch.className,
+      branch: patch.branch,
+      semester: patch.semester,
+      targetPercent: patch.targetPercent,
+    };
+    if (Object.values(serverPatch).some((v) => v !== undefined)) {
+      try {
+        const res = await api.updateMySettings(serverPatch);
+        setAuthUser(res.user);
+        setDashboard((prev) =>
+          prev
+            ? {
+                ...prev,
+                user: res.user,
+                settings: {
+                  ...prev.settings,
+                  studentName: res.user.fullName,
+                  targetPercent: res.user.targetPercent,
+                },
+              }
+            : prev
+        );
+      } catch (err) {
+        refreshAfterError(err);
+      }
+    }
+  };
+
+  const handleReset = async () => {
+    try {
+      const res = await api.resetAccount();
+      setDashboard(res);
+      showToast('Register cleared');
+    } catch (err) {
+      refreshAfterError(err);
+    }
+  };
+
+  const state: AppState = useMemo(() => {
+    if (!dashboard) return EMPTY_STATE;
+    return {
+      subjects: dashboard.subjects,
+      timeSlots: dashboard.timeSlots,
+      timetable: dashboard.timetable,
+      logs: dashboard.logs,
+      settings: {
+        ...dashboard.settings,
+        notificationsEnabled,
+        includeSaturdayInTrip: includeSaturday,
+        geminiApiKey,
+      },
+    };
+  }, [dashboard, notificationsEnabled, includeSaturday, geminiApiKey]);
+
+  const dangerCount = useMemo(
+    () =>
+      state.subjects.filter((s) => {
+        const v = calculateBunkVerdict(
+          s.present,
+          s.total,
+          s.targetOverride ?? state.settings.targetPercent
+        );
+        return v.status === 'danger';
+      }).length,
+    [state.subjects, state.settings.targetPercent]
+  );
+
+  if (authLoading) {
+    return (
+      <div className="register-margin flex min-h-screen items-center justify-center p-4">
+        <div className="ink-card flex items-center gap-3 px-6 py-4">
+          <Lock className="h-5 w-5 animate-pulse text-ink" />
+          <span className="font-hand text-xl font-bold text-ink">
+            Checking your session...
+          </span>
+        </div>
+      </div>
+    );
+  }
+
+  if (!authUser) {
+    return <AuthGate onAuthenticated={handleAuthenticated} />;
+  }
+
+  if (dataError) {
+    return (
+      <div className="register-margin min-h-screen pb-16">
+        <Header
+          activeTab={activeTab}
+          onSelectTab={setActiveTab}
+          onOpenSettings={() => setSettingsOpen(true)}
+          onOpenShare={() => setShareOpen(true)}
+          onLogout={handleLogout}
+          dangerCount={0}
+        />
+        <main className="mx-auto max-w-lg px-4 pt-16">
+          <div className="ink-card tape-strip bg-coral-soft p-6 text-center">
+            <ShieldAlert className="mx-auto h-10 w-10 text-coral-deep" />
+            <h1 className="mt-3 font-hand text-3xl font-bold text-coral-deep">
+              {dataError.status === 403 ? '403 — Access Denied' : 'Could Not Load Register'}
+            </h1>
+            <p className="mt-2 text-sm font-semibold text-ink">{dataError.message}</p>
+            <div className="mt-5 flex justify-center gap-2.5">
+              <button
+                type="button"
+                onClick={() => {
+                  window.history.replaceState({}, '', '/');
+                  loadDashboard(authUser);
+                }}
+                className="ink-btn bg-highlight px-4 py-2 text-xs font-extrabold text-ink"
+              >
+                Go to My Register
+              </button>
+              <button
+                type="button"
+                onClick={handleLogout}
+                className="ink-btn bg-white px-4 py-2 text-xs font-bold text-ink"
+              >
+                Logout
+              </button>
+            </div>
+          </div>
+        </main>
+      </div>
+    );
+  }
+
+  return (
+    <div className="register-margin min-h-screen pb-24 md:pb-12">
+      <Header
+        activeTab={activeTab}
+        onSelectTab={setActiveTab}
+        onOpenSettings={() => setSettingsOpen(true)}
+        onOpenShare={() => setShareOpen(true)}
+        onLogout={handleLogout}
+        dangerCount={dangerCount}
+      />
+
+      <main className="relative z-10 mx-auto max-w-5xl px-4 pt-6 sm:px-6 sm:pt-8">
+        {activeTab === 'today' && (
+          <TodayDashboard
+            subjects={state.subjects}
+            timeSlots={state.timeSlots}
+            timetable={state.timetable}
+            logs={state.logs}
+            targetPercent={state.settings.targetPercent}
+            studentName={authUser.fullName}
+            user={authUser}
+            onMarkClass={handleMarkClass}
+            onUndoLog={handleUndoLog}
+            onNavigate={setActiveTab}
+            onOpenShare={() => setShareOpen(true)}
+          />
+        )}
+
+        {activeTab === 'subjects' && (
+          <SubjectsView
+            subjects={state.subjects}
+            targetPercent={state.settings.targetPercent}
+            onAddSubject={handleAddSubject}
+            onUpdateSubject={handleUpdateSubject}
+            onDeleteSubject={handleDeleteSubject}
+            onQuickMark={handleQuickMarkSubject}
+          />
+        )}
+
+        {activeTab === 'timetable' && (
+          <TimetableView
+            subjects={state.subjects}
+            timeSlots={state.timeSlots}
+            timetable={state.timetable}
+            geminiApiKey={geminiApiKey}
+            onSetCell={handleSetCell}
+            onAddSlot={handleAddSlot}
+            onDeleteSlot={handleDeleteSlot}
+            onBulkImport={handleBulkImport}
+            onOpenSettings={() => setSettingsOpen(true)}
+          />
+        )}
+
+        {activeTab === 'trip' && (
+          <TripSimulatorView
+            subjects={state.subjects}
+            timetable={state.timetable}
+            targetPercent={state.settings.targetPercent}
+            includeSaturday={state.settings.includeSaturdayInTrip}
+            onToggleSaturday={setIncludeSaturday}
+          />
+        )}
+
+        <footer className="mt-10 border-t-2 border-dashed border-ink/15 pt-4 text-center">
+          <p className="font-hand text-sm text-muted">
+            <span className="font-deva font-bold text-ink">दिन</span>Chariya ·{' '}
+            {authUser.fullName} ({authUser.rollNumber} · {authUser.className}) · Private
+            student register
+          </p>
+        </footer>
+      </main>
+
+      <SettingsModal
+        open={settingsOpen}
+        onClose={() => setSettingsOpen(false)}
+        user={authUser}
+        settings={state.settings}
+        state={state}
+        onLogout={handleLogout}
+        onUpdateProfile={handleUpdateProfile}
+        onStartEmpty={() => handleReset()}
+      />
+
+      <ShareCardModal
+        open={shareOpen}
+        onClose={() => setShareOpen(false)}
+        studentName={authUser.fullName}
+        targetPercent={state.settings.targetPercent}
+        subjects={state.subjects}
+      />
+
+      {toast && (
+        <div className="fixed bottom-20 left-1/2 z-50 -translate-x-1/2 md:bottom-6">
+          <div className="animate-pop flex items-center gap-3 rounded-xl border-2 border-ink bg-ink px-4 py-2.5 text-xs font-bold text-white shadow-ink">
+            <span>{toast.message}</span>
+            {toast.undoLogId && (
+              <button
+                type="button"
+                onClick={() => {
+                  const id = toast.undoLogId!;
+                  setToast(null);
+                  handleUndoLog(id);
+                }}
+                className="inline-flex items-center gap-1 rounded bg-highlight px-2 py-0.5 text-[11px] font-extrabold text-ink"
+              >
+                <RotateCcw className="h-3 w-3" />
+                Undo
+              </button>
+            )}
+          </div>
+        </div>
+      )}
+    </div>
+  );
+}
+
+export default App;

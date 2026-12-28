@@ -1,0 +1,79 @@
+export type SubjectColor = 'sky' | 'peach' | 'mint' | 'lavender' | 'coral' | 'highlight';
+
+export type DayOfWeek = 'Mon' | 'Tue' | 'Wed' | 'Thu' | 'Fri' | 'Sat';
+
+export type AttendanceStatus = 'present' | 'absent' | 'cancelled';
+
+export interface AuthUser {
+  id: string;
+  email: string;
+  fullName: string;
+  rollNumber: string;
+  className: string;
+  branch: string;
+  semester: number;
+  targetPercent: number;
+  createdAt: number;
+}
+
+export interface Subject {
+  id: string;
+  code: string;
+  name: string;
+  type: 'Lecture' | 'Lab' | 'Tutorial';
+  color: SubjectColor;
+  present: number;
+  total: number;
+  targetOverride?: number;
+}
+
+export interface TimeSlot {
+  id: string;
+  start: string;
+  end: string;
+  label: string;
+}
+
+export interface TimetableEntry {
+  id: string;
+  day: DayOfWeek;
+  slotId: string;
+  subjectId: string;
+}
+
+export interface AttendanceLog {
+  id: string;
+  date: string;
+  slotId: string;
+  subjectId: string;
+  status: AttendanceStatus;
+  note?: string | null;
+  timestamp: number;
+}
+
+export interface AppSettings {
+  studentName: string;
+  targetPercent: number;
+  notificationsEnabled: boolean;
+  includeSaturdayInTrip: boolean;
+  geminiApiKey?: string;
+}
+
+export interface AppState {
+  subjects: Subject[];
+  timeSlots: TimeSlot[];
+  timetable: TimetableEntry[];
+  logs: AttendanceLog[];
+  settings: AppSettings;
+}
+
+export type TabId = 'today' | 'subjects' | 'timetable' | 'trip';
+
+export interface StudentDashboardResponse {
+  user: AuthUser;
+  subjects: Subject[];
+  timeSlots: TimeSlot[];
+  timetable: TimetableEntry[];
+  logs: AttendanceLog[];
+  settings: AppSettings;
+}

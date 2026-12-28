@@ -1,0 +1,743 @@
+import http from 'node:http';
+import { URL } from 'node:url';
+import {
+  initDatabase,
+  insertDefaultSlotsForUser,
+  newId,
+} from './db.mjs';
+import {
+  SESSION_COOKIE_NAME,
+  buildClearSessionCookie,
+  buildSessionCookie,
+  generateSessionToken,
+  getSessionExpiry,
+  hashPassword,
+  hashSessionToken,
+  isValidEmail,
+  parseCookies,
+  sanitizeEmail,
+  verifyPassword,
+} from './auth.mjs';
+
+const VALID_STATUSES = new Set(['present', 'absent', 'cancelled']);
+const VALID_COLORS = new Set(['sky', 'peach', 'mint', 'lavender', 'coral', 'highlight']);
+const VALID_SUBJECT_TYPES = new Set(['Lecture', 'Lab', 'Tutorial']);
+const VALID_DAYS = new Set(['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat']);
+
+function formatTimeLabel(hhmm) {
+  const [hStr, mStr] = String(hhmm).split(':');
+  let h = Number(hStr);
+  const m = Number(mStr) || 0;
+  if (!Number.isFinite(h)) return String(hhmm);
+  const suffix = h >= 12 ? 'PM' : 'AM';
+  h = h % 12 || 12;
+  return `${h}:${String(m).padStart(2, '0')} ${suffix}`;
+}
+
+function sendJson(res, status, payload, extraHeaders = {}) {
+  const body = JSON.stringify(payload);
+  res.writeHead(status, {
+    'Content-Type': 'application/json; charset=utf-8',
+    'Cache-Control': 'no-store, no-cache, must-revalidate, private',
+    Pragma: 'no-cache',
+    'X-Content-Type-Options': 'nosniff',
+    'X-Frame-Options': 'DENY',
+    'Referrer-Policy': 'same-origin',
+    ...extraHeaders,
+  });
+  res.end(body);
+}
+
+function readJsonBody(req) {
+  return new Promise((resolve, reject) => {
+    let raw = '';
+    req.on('data', (chunk) => {
+      raw += chunk;
+      if (raw.length > 1024 * 1024) {
+        reject(new Error('Payload too large'));
+        req.destroy();
+      }
+    });
+    req.on('end', () => {
+      if (!raw.trim()) return resolve({});
+      try {
+        resolve(JSON.parse(raw));
+      } catch {
+        reject(new Error('Invalid JSON body'));
+      }
+    });
+    req.on('error', reject);
+  });
+}
+
+function matchPath(pattern, pathname) {
+  const patParts = pattern.split('/').filter(Boolean);
+  const pathParts = pathname.split('/').filter(Boolean);
+  if (patParts.length !== pathParts.length) return null;
+  const params = {};
+  for (let i = 0; i < patParts.length; i += 1) {
+    if (patParts[i].startsWith(':')) {
+      params[patParts[i].slice(1)] = decodeURIComponent(pathParts[i]);
+    } else if (patParts[i] !== pathParts[i]) {
+      return null;
+    }
+  }
+  return params;
+}
+
+export function createAppServer({ dbPath } = {}) {
+  const db = initDatabase(dbPath);
+
+  function getSanitizedUser(userId) {
+    const u = db
+      .prepare(
+        `SELECT id, email, full_name, roll_number, class_name, branch, semester, target_percent, created_at
+         FROM users WHERE id = ?`
+      )
+      .get(userId);
+    if (!u) return null;
+    return {
+      id: u.id,
+      email: u.email,
+      fullName: u.full_name,
+      rollNumber: u.roll_number,
+      className: u.class_name,
+      branch: u.branch,
+      semester: u.semester,
+      targetPercent: u.target_percent,
+      createdAt: u.created_at,
+    };
+  }
+
+  function getAuthUser(req) {
+    const cookies = parseCookies(req.headers.cookie);
+    const rawToken = cookies[SESSION_COOKIE_NAME];
+    if (!rawToken) return null;
+
+    const tokenHash = hashSessionToken(rawToken);
+    const session = db
+      .prepare('SELECT id, user_id, expires_at FROM sessions WHERE id = ?')
+      .get(tokenHash);
+
+    if (!session) return null;
+    if (session.expires_at < Date.now()) {
+      db.prepare('DELETE FROM sessions WHERE id = ?').run(tokenHash);
+      return null;
+    }
+
+    const user = getSanitizedUser(session.user_id);
+    if (!user) {
+      db.prepare('DELETE FROM sessions WHERE id = ?').run(tokenHash);
+      return null;
+    }
+    return { user, sessionHash: tokenHash };
+  }
+
+  function requireAuth(req, res) {
+    const auth = getAuthUser(req);
+    if (!auth) {
+      sendJson(res, 401, { error: 'Authentication required. Please sign in.' });
+      return null;
+    }
+    return auth;
+  }
+
+  function buildDashboardPayload(userId) {
+    const user = getSanitizedUser(userId);
+    if (!user) return null;
+
+    const subjects = db
+      .prepare(
+        `SELECT id, code, name, type, color,
+                present_count AS present, total_count AS total,
+                target_override AS targetOverride
+         FROM subjects WHERE user_id = ? ORDER BY code ASC`
+      )
+      .all(userId)
+      .map((s) => ({
+        ...s,
+        targetOverride: s.targetOverride ?? undefined,
+      }));
+
+    const timeSlots = db
+      .prepare(
+        `SELECT id, start_time AS start, end_time AS end, label
+         FROM time_slots WHERE user_id = ? ORDER BY start_time ASC`
+      )
+      .all(userId);
+
+    const timetable = db
+      .prepare(
+        `SELECT id, day, slot_id AS slotId, subject_id AS subjectId
+         FROM timetable_entries WHERE user_id = ?`
+      )
+      .all(userId);
+
+    const logs = db
+      .prepare(
+        `SELECT id, date, slot_id AS slotId, subject_id AS subjectId,
+                status, note, timestamp
+         FROM attendance_logs WHERE user_id = ?
+         ORDER BY timestamp DESC LIMIT 250`
+      )
+      .all(userId);
+
+    return {
+      user,
+      subjects,
+      timeSlots,
+      timetable,
+      logs,
+      settings: {
+        studentName: user.fullName,
+        targetPercent: user.targetPercent,
+        notificationsEnabled: false,
+        includeSaturdayInTrip: false,
+      },
+    };
+  }
+
+  const server = http.createServer(async (req, res) => {
+    const url = new URL(req.url || '/', `http://${req.headers.host || 'localhost'}`);
+    const pathname = url.pathname;
+    const method = (req.method || 'GET').toUpperCase();
+
+    try {
+      if (method === 'GET' && pathname === '/api/health') {
+        return sendJson(res, 200, { ok: true, service: 'dinchariya-student-api' });
+      }
+
+      // ================================================================
+      // AUTH ENDPOINTS
+      // ================================================================
+      if (method === 'POST' && pathname === '/api/auth/login') {
+        const body = await readJsonBody(req);
+        const email = sanitizeEmail(body.email);
+        const password = String(body.password ?? '');
+
+        if (!email || !password) {
+          return sendJson(res, 400, { error: 'Email and password are required.' });
+        }
+
+        const userRow = db
+          .prepare('SELECT id, password_hash FROM users WHERE email = ?')
+          .get(email);
+
+        if (!userRow || !verifyPassword(password, userRow.password_hash)) {
+          return sendJson(res, 401, { error: 'Invalid email or password.' });
+        }
+
+        const rawToken = generateSessionToken();
+        db.prepare(
+          'INSERT INTO sessions (id, user_id, expires_at, created_at) VALUES (?, ?, ?, ?)'
+        ).run(hashSessionToken(rawToken), userRow.id, getSessionExpiry(), Date.now());
+
+        return sendJson(
+          res,
+          200,
+          { user: getSanitizedUser(userRow.id) },
+          { 'Set-Cookie': buildSessionCookie(rawToken) }
+        );
+      }
+
+      if (method === 'POST' && pathname === '/api/auth/register') {
+        const body = await readJsonBody(req);
+        const fullName = String(body.fullName ?? '').trim();
+        const email = sanitizeEmail(body.email);
+        const password = String(body.password ?? '');
+        const rollNumber = String(body.rollNumber ?? '').trim().toUpperCase();
+        const className = String(body.className ?? '').trim();
+        const branch = String(body.branch ?? '').trim().toUpperCase();
+        const semester = Math.min(12, Math.max(1, Number(body.semester) || 1));
+
+        if (!fullName || !email || !password || !rollNumber || !className) {
+          return sendJson(res, 400, {
+            error: 'Full name, email, password, roll number, and class name are required.',
+          });
+        }
+        if (!isValidEmail(email)) {
+          return sendJson(res, 400, { error: 'Please enter a valid email address.' });
+        }
+        if (password.length < 8) {
+          return sendJson(res, 400, { error: 'Password must be at least 8 characters.' });
+        }
+        if (db.prepare('SELECT 1 FROM users WHERE email = ?').get(email)) {
+          return sendJson(res, 409, { error: 'An account with this email already exists.' });
+        }
+
+        const userId = newId('usr-stu');
+        db.exec('BEGIN');
+        try {
+          db.prepare(
+            `INSERT INTO users
+              (id, email, password_hash, full_name, roll_number, class_name, branch, semester, target_percent, created_at)
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?, 75, ?)`
+          ).run(
+            userId,
+            email,
+            hashPassword(password),
+            fullName,
+            rollNumber,
+            className.slice(0, 40),
+            branch.slice(0, 20),
+            semester,
+            Date.now()
+          );
+          // Give each new student default starter time slots (empty subjects — they enter their own classes!)
+          insertDefaultSlotsForUser(db, userId);
+          db.exec('COMMIT');
+        } catch (err) {
+          db.exec('ROLLBACK');
+          throw err;
+        }
+
+        const rawToken = generateSessionToken();
+        db.prepare(
+          'INSERT INTO sessions (id, user_id, expires_at, created_at) VALUES (?, ?, ?, ?)'
+        ).run(hashSessionToken(rawToken), userId, getSessionExpiry(), Date.now());
+
+        return sendJson(
+          res,
+          201,
+          { user: getSanitizedUser(userId) },
+          { 'Set-Cookie': buildSessionCookie(rawToken) }
+        );
+      }
+
+      if (method === 'POST' && pathname === '/api/auth/logout') {
+        const cookies = parseCookies(req.headers.cookie);
+        const rawToken = cookies[SESSION_COOKIE_NAME];
+        if (rawToken) {
+          db.prepare('DELETE FROM sessions WHERE id = ?').run(hashSessionToken(rawToken));
+        }
+        return sendJson(res, 200, { ok: true }, { 'Set-Cookie': buildClearSessionCookie() });
+      }
+
+      if (method === 'GET' && pathname === '/api/auth/me') {
+        const auth = requireAuth(req, res);
+        if (!auth) return;
+        return sendJson(res, 200, { user: auth.user });
+      }
+
+      // Explicit anti-IDOR route for student-id URL tampering
+      const studentAttMatch = matchPath('/api/students/:studentId/attendance', pathname);
+      if (method === 'GET' && studentAttMatch) {
+        const auth = requireAuth(req, res);
+        if (!auth) return;
+        if (studentAttMatch.studentId !== auth.user.id) {
+          return sendJson(res, 403, {
+            error: 'Forbidden: you can only view your own private attendance records.',
+          });
+        }
+        return sendJson(res, 200, buildDashboardPayload(auth.user.id));
+      }
+
+      // ================================================================
+      // STUDENT PRIVATE SELF-SERVICE ENDPOINTS (ALL SCOPED TO auth.user.id)
+      // ================================================================
+      if (pathname.startsWith('/api/me')) {
+        const auth = requireAuth(req, res);
+        if (!auth) return;
+        const userId = auth.user.id;
+
+        if (method === 'GET' && pathname === '/api/me/dashboard') {
+          const qsStudentId = url.searchParams.get('studentId') || url.searchParams.get('userId');
+          if (qsStudentId && qsStudentId !== userId) {
+            return sendJson(res, 403, {
+              error: 'Forbidden: you cannot access another student\'s attendance.',
+            });
+          }
+          return sendJson(res, 200, buildDashboardPayload(userId));
+        }
+
+        if (method === 'PATCH' && pathname === '/api/me/settings') {
+          const body = await readJsonBody(req);
+          const current = getSanitizedUser(userId);
+          const fullName =
+            typeof body.fullName === 'string' && body.fullName.trim()
+              ? body.fullName.trim().slice(0, 80)
+              : current.fullName;
+          const rollNumber =
+            typeof body.rollNumber === 'string' && body.rollNumber.trim()
+              ? body.rollNumber.trim().toUpperCase().slice(0, 30)
+              : current.rollNumber;
+          const className =
+            typeof body.className === 'string' && body.className.trim()
+              ? body.className.trim().slice(0, 40)
+              : current.className;
+          const branch =
+            typeof body.branch === 'string'
+              ? body.branch.trim().toUpperCase().slice(0, 20)
+              : current.branch;
+          const semester =
+            body.semester !== undefined
+              ? Math.min(12, Math.max(1, Number(body.semester) || current.semester))
+              : current.semester;
+          const targetPercent =
+            body.targetPercent !== undefined
+              ? Math.min(99, Math.max(50, Math.round(Number(body.targetPercent) || current.targetPercent)))
+              : current.targetPercent;
+
+          db.prepare(
+            `UPDATE users
+             SET full_name = ?, roll_number = ?, class_name = ?, branch = ?, semester = ?, target_percent = ?
+             WHERE id = ?`
+          ).run(fullName, rollNumber, className, branch, semester, targetPercent, userId);
+
+          return sendJson(res, 200, { user: getSanitizedUser(userId) });
+        }
+
+        // SUBJECTS CRUD (strictly owned by userId)
+        if (method === 'POST' && pathname === '/api/me/subjects') {
+          const body = await readJsonBody(req);
+          const code = String(body.code ?? '').trim().toUpperCase().slice(0, 8);
+          const name = String(body.name ?? code).trim().slice(0, 80);
+          const type = VALID_SUBJECT_TYPES.has(body.type) ? body.type : 'Lecture';
+          const color = VALID_COLORS.has(body.color) ? body.color : 'sky';
+          const present = Math.max(0, Math.floor(Number(body.present) || 0));
+          const total = Math.max(present, Math.floor(Number(body.total) || 0));
+          const targetOverride =
+            body.targetOverride !== undefined && body.targetOverride !== null && body.targetOverride !== ''
+              ? Math.min(99, Math.max(50, Math.round(Number(body.targetOverride))))
+              : null;
+
+          if (!code) return sendJson(res, 400, { error: 'Subject code is required.' });
+
+          const id = newId('sub');
+          db.prepare(
+            `INSERT INTO subjects (id, user_id, code, name, type, color, present_count, total_count, target_override)
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`
+          ).run(id, userId, code, name || code, type, color, present, total, targetOverride);
+
+          return sendJson(res, 201, {
+            subject: {
+              id,
+              code,
+              name: name || code,
+              type,
+              color,
+              present,
+              total,
+              targetOverride: targetOverride ?? undefined,
+            },
+          });
+        }
+
+        const subMatch = matchPath('/api/me/subjects/:subjectId', pathname);
+        if (subMatch && method === 'PATCH') {
+          const existing = db
+            .prepare('SELECT * FROM subjects WHERE id = ? AND user_id = ?')
+            .get(subMatch.subjectId, userId);
+          if (!existing) {
+            return sendJson(res, 404, { error: 'Subject not found in your account.' });
+          }
+          const body = await readJsonBody(req);
+          const code =
+            typeof body.code === 'string' && body.code.trim()
+              ? body.code.trim().toUpperCase().slice(0, 8)
+              : existing.code;
+          const name =
+            typeof body.name === 'string' && body.name.trim()
+              ? body.name.trim().slice(0, 80)
+              : existing.name;
+          const type = VALID_SUBJECT_TYPES.has(body.type) ? body.type : existing.type;
+          const color = VALID_COLORS.has(body.color) ? body.color : existing.color;
+          const present =
+            body.present !== undefined ? Math.max(0, Math.floor(Number(body.present) || 0)) : existing.present_count;
+          const total =
+            body.total !== undefined
+              ? Math.max(present, Math.floor(Number(body.total) || 0))
+              : Math.max(present, existing.total_count);
+          const targetOverride =
+            body.targetOverride === undefined
+              ? existing.target_override
+              : body.targetOverride === null || body.targetOverride === ''
+                ? null
+                : Math.min(99, Math.max(50, Math.round(Number(body.targetOverride))));
+
+          db.prepare(
+            `UPDATE subjects
+             SET code = ?, name = ?, type = ?, color = ?, present_count = ?, total_count = ?, target_override = ?
+             WHERE id = ? AND user_id = ?`
+          ).run(code, name, type, color, present, total, targetOverride, subMatch.subjectId, userId);
+
+          return sendJson(res, 200, {
+            subject: {
+              id: subMatch.subjectId,
+              code,
+              name,
+              type,
+              color,
+              present,
+              total,
+              targetOverride: targetOverride ?? undefined,
+            },
+          });
+        }
+
+        if (subMatch && method === 'DELETE') {
+          const info = db
+            .prepare('DELETE FROM subjects WHERE id = ? AND user_id = ?')
+            .run(subMatch.subjectId, userId);
+          if (info.changes === 0) {
+            return sendJson(res, 404, { error: 'Subject not found in your account.' });
+          }
+          return sendJson(res, 200, { ok: true });
+        }
+
+        // ATTENDANCE LOGGING (strictly own subjects)
+        if (method === 'POST' && pathname === '/api/me/attendance') {
+          const body = await readJsonBody(req);
+          const subjectId = String(body.subjectId ?? '');
+          const slotId = String(body.slotId ?? '');
+          const date = String(body.date ?? '');
+          const status = String(body.status ?? '');
+
+          if (!subjectId || !slotId || !/^\d{4}-\d{2}-\d{2}$/.test(date) || !VALID_STATUSES.has(status)) {
+            return sendJson(res, 400, { error: 'Valid subjectId, slotId, date, and status are required.' });
+          }
+
+          const subject = db
+            .prepare('SELECT id, present_count, total_count FROM subjects WHERE id = ? AND user_id = ?')
+            .get(subjectId, userId);
+          if (!subject) {
+            return sendJson(res, 403, { error: 'Forbidden: subject does not belong to your account.' });
+          }
+
+          const existing = slotId.startsWith('extra-')
+            ? null
+            : db
+                .prepare('SELECT * FROM attendance_logs WHERE user_id = ? AND date = ? AND slot_id = ?')
+                .get(userId, date, slotId);
+
+          const logId = newId('log');
+          db.exec('BEGIN');
+          try {
+            if (existing) {
+              if (existing.status === 'present') {
+                db.prepare(
+                  'UPDATE subjects SET present_count = MAX(0, present_count - 1), total_count = MAX(0, total_count - 1) WHERE id = ? AND user_id = ?'
+                ).run(existing.subject_id, userId);
+              } else if (existing.status === 'absent') {
+                db.prepare(
+                  'UPDATE subjects SET total_count = MAX(0, total_count - 1) WHERE id = ? AND user_id = ?'
+                ).run(existing.subject_id, userId);
+              }
+              db.prepare('DELETE FROM attendance_logs WHERE id = ? AND user_id = ?').run(existing.id, userId);
+            }
+
+            if (status === 'present') {
+              db.prepare(
+                'UPDATE subjects SET present_count = present_count + 1, total_count = total_count + 1 WHERE id = ? AND user_id = ?'
+              ).run(subjectId, userId);
+            } else if (status === 'absent') {
+              db.prepare(
+                'UPDATE subjects SET total_count = total_count + 1 WHERE id = ? AND user_id = ?'
+              ).run(subjectId, userId);
+            }
+
+            db.prepare(
+              'INSERT INTO attendance_logs (id, user_id, subject_id, date, slot_id, status, note, timestamp) VALUES (?, ?, ?, ?, ?, ?, ?, ?)'
+            ).run(logId, userId, subjectId, date, slotId, status, body.note ? String(body.note).slice(0, 120) : null, Date.now());
+
+            db.exec('COMMIT');
+          } catch (err) {
+            db.exec('ROLLBACK');
+            throw err;
+          }
+
+          return sendJson(res, 200, { ...buildDashboardPayload(userId), logId });
+        }
+
+        const logMatch = matchPath('/api/me/attendance/:logId', pathname);
+        if (logMatch && method === 'DELETE') {
+          const existing = db
+            .prepare('SELECT * FROM attendance_logs WHERE id = ? AND user_id = ?')
+            .get(logMatch.logId, userId);
+          if (!existing) {
+            return sendJson(res, 404, { error: 'Attendance log not found in your account.' });
+          }
+
+          db.exec('BEGIN');
+          try {
+            if (existing.status === 'present') {
+              db.prepare(
+                'UPDATE subjects SET present_count = MAX(0, present_count - 1), total_count = MAX(0, total_count - 1) WHERE id = ? AND user_id = ?'
+              ).run(existing.subject_id, userId);
+            } else if (existing.status === 'absent') {
+              db.prepare(
+                'UPDATE subjects SET total_count = MAX(0, total_count - 1) WHERE id = ? AND user_id = ?'
+              ).run(existing.subject_id, userId);
+            }
+            db.prepare('DELETE FROM attendance_logs WHERE id = ? AND user_id = ?').run(existing.id, userId);
+            db.exec('COMMIT');
+          } catch (err) {
+            db.exec('ROLLBACK');
+            throw err;
+          }
+          return sendJson(res, 200, buildDashboardPayload(userId));
+        }
+
+        // TIMETABLE CRUD (strictly own slots & subjects)
+        if (method === 'PUT' && pathname === '/api/me/timetable/cell') {
+          const body = await readJsonBody(req);
+          const day = String(body.day ?? '');
+          const slotId = String(body.slotId ?? '');
+          const subjectId = body.subjectId ? String(body.subjectId) : null;
+
+          if (!VALID_DAYS.has(day) || !slotId) {
+            return sendJson(res, 400, { error: 'Valid day and slotId are required.' });
+          }
+          if (!db.prepare('SELECT 1 FROM time_slots WHERE id = ? AND user_id = ?').get(slotId, userId)) {
+            return sendJson(res, 404, { error: 'Time slot not found in your account.' });
+          }
+
+          db.prepare('DELETE FROM timetable_entries WHERE user_id = ? AND day = ? AND slot_id = ?').run(
+            userId,
+            day,
+            slotId
+          );
+
+          if (subjectId) {
+            if (!db.prepare('SELECT 1 FROM subjects WHERE id = ? AND user_id = ?').get(subjectId, userId)) {
+              return sendJson(res, 403, { error: 'Forbidden: subject does not belong to your account.' });
+            }
+            db.prepare(
+              'INSERT INTO timetable_entries (id, user_id, day, slot_id, subject_id) VALUES (?, ?, ?, ?, ?)'
+            ).run(newId('tt'), userId, day, slotId, subjectId);
+          }
+
+          return sendJson(res, 200, buildDashboardPayload(userId));
+        }
+
+        if (method === 'POST' && pathname === '/api/me/timetable/slots') {
+          const body = await readJsonBody(req);
+          const start = String(body.start ?? '').trim();
+          const end = String(body.end ?? '').trim();
+          if (!start || !end) return sendJson(res, 400, { error: 'start and end times are required.' });
+
+          const id = newId('slot');
+          db.prepare(
+            'INSERT INTO time_slots (id, user_id, start_time, end_time, label) VALUES (?, ?, ?, ?, ?)'
+          ).run(id, userId, start, end, formatTimeLabel(start));
+
+          return sendJson(res, 201, buildDashboardPayload(userId));
+        }
+
+        const slotMatch = matchPath('/api/me/timetable/slots/:slotId', pathname);
+        if (slotMatch && method === 'DELETE') {
+          const info = db
+            .prepare('DELETE FROM time_slots WHERE id = ? AND user_id = ?')
+            .run(slotMatch.slotId, userId);
+          if (info.changes === 0) {
+            return sendJson(res, 404, { error: 'Time slot not found in your account.' });
+          }
+          return sendJson(res, 200, buildDashboardPayload(userId));
+        }
+
+        if (method === 'POST' && pathname === '/api/me/timetable/bulk') {
+          const body = await readJsonBody(req);
+          const incomingSubjects = Array.isArray(body.subjects) ? body.subjects : [];
+          const incomingSlots = Array.isArray(body.timeSlots) ? body.timeSlots : [];
+          const incomingTT = Array.isArray(body.timetable) ? body.timetable : [];
+
+          db.exec('BEGIN');
+          try {
+            const existingSubs = db
+              .prepare('SELECT id, code FROM subjects WHERE user_id = ?')
+              .all(userId);
+            const subByClientId = new Map();
+            const subByCode = new Map(existingSubs.map((s) => [s.code.toUpperCase(), s.id]));
+
+            for (const s of incomingSubjects) {
+              const code = String(s.code ?? '').trim().toUpperCase().slice(0, 8);
+              if (!code) continue;
+              let realId = subByCode.get(code);
+              if (!realId) {
+                realId = newId('sub');
+                db.prepare(
+                  `INSERT INTO subjects (id, user_id, code, name, type, color, present_count, total_count, target_override)
+                   VALUES (?, ?, ?, ?, ?, ?, ?, ?, null)`
+                ).run(
+                  realId,
+                  userId,
+                  code,
+                  String(s.name ?? code).slice(0, 80),
+                  VALID_SUBJECT_TYPES.has(s.type) ? s.type : 'Lecture',
+                  VALID_COLORS.has(s.color) ? s.color : 'sky',
+                  Math.max(0, Math.floor(Number(s.present) || 0)),
+                  Math.max(0, Math.floor(Number(s.total) || 0))
+                );
+                subByCode.set(code, realId);
+              }
+              subByClientId.set(s.id, realId);
+            }
+
+            db.prepare('DELETE FROM timetable_entries WHERE user_id = ?').run(userId);
+            db.prepare('DELETE FROM time_slots WHERE user_id = ?').run(userId);
+
+            const slotIdMap = new Map();
+            for (const sl of incomingSlots) {
+              const realSlotId = newId('slot');
+              const start = String(sl.start ?? '09:00');
+              const end = String(sl.end ?? '10:00');
+              db.prepare(
+                'INSERT INTO time_slots (id, user_id, start_time, end_time, label) VALUES (?, ?, ?, ?, ?)'
+              ).run(realSlotId, userId, start, end, sl.label || formatTimeLabel(start));
+              slotIdMap.set(sl.id, realSlotId);
+            }
+
+            for (const entry of incomingTT) {
+              if (!VALID_DAYS.has(entry.day)) continue;
+              const realSlotId = slotIdMap.get(entry.slotId);
+              const realSubId = subByClientId.get(entry.subjectId);
+              if (!realSlotId || !realSubId) continue;
+              db.prepare(
+                'INSERT OR REPLACE INTO timetable_entries (id, user_id, day, slot_id, subject_id) VALUES (?, ?, ?, ?, ?)'
+              ).run(newId('tt'), userId, entry.day, realSlotId, realSubId);
+            }
+            db.exec('COMMIT');
+          } catch (err) {
+            db.exec('ROLLBACK');
+            throw err;
+          }
+
+          return sendJson(res, 200, buildDashboardPayload(userId));
+        }
+
+        if (method === 'POST' && pathname === '/api/me/reset') {
+          db.prepare('DELETE FROM attendance_logs WHERE user_id = ?').run(userId);
+          db.prepare('DELETE FROM timetable_entries WHERE user_id = ?').run(userId);
+          db.prepare('DELETE FROM subjects WHERE user_id = ?').run(userId);
+          db.prepare('DELETE FROM time_slots WHERE user_id = ?').run(userId);
+          insertDefaultSlotsForUser(db, userId);
+          return sendJson(res, 200, buildDashboardPayload(userId));
+        }
+
+        return sendJson(res, 404, { error: 'Endpoint not found.' });
+      }
+
+      return sendJson(res, 404, { error: 'API endpoint not found.' });
+    } catch (err) {
+      if (err && typeof err.message === 'string' && err.message.includes('UNIQUE constraint failed')) {
+        return sendJson(res, 409, { error: 'A record with that value already exists.' });
+      }
+      if (err && err.message === 'Invalid JSON body') {
+        return sendJson(res, 400, { error: 'Invalid JSON request body.' });
+      }
+      console.error('[API Error]', err);
+      return sendJson(res, 500, { error: 'Internal server error.' });
+    }
+  });
+
+  server.db = db;
+  return server;
+}
+
+if (process.argv[1] && process.argv[1].endsWith('index.mjs')) {
+  const port = Number(process.env.PORT || 3001);
+  const server = createAppServer();
+  server.listen(port, '127.0.0.1', () => {
+    console.log(`DinChariya Student API listening on http://127.0.0.1:${port}`);
+  });
+}

@@ -1,0 +1,199 @@
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+@layer base {
+  html {
+    font-family: 'Plus Jakarta Sans', 'Noto Sans Devanagari', system-ui, sans-serif;
+    color: #1d1f21;
+    background-color: #f3f2ea;
+  }
+
+  /* Authentic Attendance Register paper texture with faint ruled lines & P/A marks */
+  body {
+    min-height: 100vh;
+    background-color: #f3f2ea;
+    background-image:
+      linear-gradient(to bottom, rgba(162, 168, 152, 0.22) 1px, transparent 1px),
+      url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='120' height='96' viewBox='0 0 120 96'%3E%3Cg font-family='monospace' font-size='13' font-weight='700' fill-opacity='0.05'%3E%3Ctext x='12' y='20' fill='%23157f3d'%3EP%3C/text%3E%3Ctext x='42' y='20' fill='%23157f3d'%3EP%3C/text%3E%3Ctext x='72' y='20' fill='%23cf2f25'%3EA%3C/text%3E%3Ctext x='102' y='20' fill='%23157f3d'%3EP%3C/text%3E%3Ctext x='24' y='52' fill='%23157f3d'%3EP%3C/text%3E%3Ctext x='54' y='52' fill='%23cf2f25'%3EA%3C/text%3E%3Ctext x='84' y='52' fill='%23157f3d'%3EP%3C/text%3E%3Ctext x='12' y='84' fill='%23157f3d'%3EP%3C/text%3E%3Ctext x='42' y='84' fill='%23157f3d'%3EP%3C/text%3E%3Ctext x='72' y='84' fill='%23157f3d'%3EP%3C/text%3E%3Ctext x='102' y='84' fill='%23cf2f25'%3EA%3C/text%3E%3C/g%3E%3C/svg%3E");
+    background-size: 100% 32px, 120px 96px;
+  }
+}
+
+/* Signature sketchbook red margin line on larger screens */
+.register-margin {
+  position: relative;
+}
+
+@media (min-width: 768px) {
+  .register-margin::before {
+    content: '';
+    position: fixed;
+    top: 0;
+    bottom: 0;
+    left: max(20px, calc(50% - 560px));
+    width: 2px;
+    background: linear-gradient(
+      to right,
+      rgba(207, 68, 56, 0.32),
+      rgba(207, 68, 56, 0.32)
+    );
+    pointer-events: none;
+    z-index: 0;
+  }
+}
+
+/* Tape strip accent for sticky-note cards */
+.tape-strip {
+  position: relative;
+}
+
+.tape-strip::before {
+  content: '';
+  position: absolute;
+  top: -10px;
+  left: 50%;
+  transform: translateX(-50%) rotate(-1.5deg);
+  width: 68px;
+  height: 18px;
+  background: rgba(247, 216, 74, 0.68);
+  border: 1px solid rgba(29, 31, 33, 0.14);
+  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.08);
+  pointer-events: none;
+  z-index: 2;
+}
+
+.tape-strip-white::before {
+  background: rgba(255, 254, 240, 0.78);
+}
+
+/* Highlighter swipe behind key text */
+.highlighter {
+  background: linear-gradient(104deg, rgba(247, 216, 74, 0) 0.9%, #f7d84a 2.4%, #f7d84a 96%, rgba(247, 216, 74, 0) 98%);
+  padding: 0 0.35em;
+  border-radius: 3px;
+}
+
+.highlighter-mint {
+  background: linear-gradient(104deg, rgba(201, 240, 216, 0) 0.9%, #c9f0d8 2.4%, #c9f0d8 96%, rgba(201, 240, 216, 0) 98%);
+  padding: 0 0.35em;
+  border-radius: 3px;
+}
+
+.highlighter-coral {
+  background: linear-gradient(104deg, rgba(251, 210, 208, 0) 0.9%, #fbd2d0 2.4%, #fbd2d0 96%, rgba(251, 210, 208, 0) 98%);
+  padding: 0 0.35em;
+  border-radius: 3px;
+}
+
+/* Tactile card press */
+.ink-card {
+  background-color: #fffef9;
+  border: 2px solid #1d1f21;
+  border-radius: 14px;
+  box-shadow: 3px 3px 0 #1d1f21;
+}
+
+.ink-btn {
+  border: 2px solid #1d1f21;
+  border-radius: 10px;
+  box-shadow: 2px 2px 0 #1d1f21;
+  transition: transform 0.1s ease, box-shadow 0.1s ease, background-color 0.15s ease;
+}
+
+.ink-btn:hover:not(:disabled) {
+  transform: translate(-1px, -1px);
+  box-shadow: 3px 3px 0 #1d1f21;
+}
+
+.ink-btn:active:not(:disabled) {
+  transform: translate(2px, 2px);
+  box-shadow: 0 0 0 #1d1f21;
+}
+
+/* Scan laser animation for Timetable scanner */
+@keyframes scanBeam {
+  0% {
+    top: 4%;
+    opacity: 0.9;
+  }
+  50% {
+    top: 90%;
+    opacity: 1;
+  }
+  100% {
+    top: 4%;
+    opacity: 0.9;
+  }
+}
+
+.animate-scan-beam {
+  animation: scanBeam 2.1s ease-in-out infinite;
+}
+
+/* Draw animation for SVG trip simulator curve */
+@keyframes drawCurve {
+  from {
+    stroke-dashoffset: 1200;
+  }
+  to {
+    stroke-dashoffset: 0;
+  }
+}
+
+.animate-draw-curve {
+  stroke-dasharray: 1200;
+  animation: drawCurve 0.85s cubic-bezier(0.22, 1, 0.36, 1) forwards;
+}
+
+@keyframes popIn {
+  0% {
+    transform: scale(0.94) translateY(6px);
+    opacity: 0;
+  }
+  100% {
+    transform: scale(1) translateY(0);
+    opacity: 1;
+  }
+}
+
+.animate-pop {
+  animation: popIn 0.24s cubic-bezier(0.2, 0.9, 0.3, 1.1) forwards;
+}
+
+@keyframes gentleBounce {
+  0%, 100% { transform: translateY(0); }
+  50% { transform: translateY(-2px); }
+}
+
+.animate-bus {
+  animation: gentleBounce 1.8s ease-in-out infinite;
+}
+
+/* Custom sleek scrollbar */
+::-webkit-scrollbar {
+  width: 8px;
+  height: 8px;
+}
+
+::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+::-webkit-scrollbar-thumb {
+  background: rgba(29, 31, 33, 0.22);
+  border-radius: 999px;
+}
+
+::-webkit-scrollbar-thumb:hover {
+  background: rgba(29, 31, 33, 0.38);
+}
+
+/* Hide scrollbars where desired */
+.no-scrollbar::-webkit-scrollbar {
+  display: none;
+}
+.no-scrollbar {
+  -ms-overflow-style: none;
+  scrollbar-width: none;
+}

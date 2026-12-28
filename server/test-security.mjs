@@ -1,0 +1,253 @@
+import assert from 'node:assert/strict';
+import { createAppServer } from './index.mjs';
+
+function extractCookie(res) {
+  const setCookie = res.headers.get('set-cookie');
+  if (!setCookie) return '';
+  return setCookie.split(';')[0];
+}
+
+async function req(baseUrl, path, { method = 'GET', cookie = '', body } = {}) {
+  const res = await fetch(`${baseUrl}${path}`, {
+    method,
+    headers: {
+      ...(cookie ? { Cookie: cookie } : {}),
+      ...(body !== undefined ? { 'Content-Type': 'application/json' } : {}),
+    },
+    body: body !== undefined ? JSON.stringify(body) : undefined,
+  });
+  const text = await res.text();
+  let json = {};
+  try {
+    json = text ? JSON.parse(text) : {};
+  } catch {
+    json = { raw: text };
+  }
+  return { status: res.status, headers: res.headers, json, setCookie: extractCookie(res) };
+}
+
+async function runTests() {
+  const server = createAppServer({ dbPath: ':memory:' });
+  await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
+  const { port } = server.address();
+  const baseUrl = `http://127.0.0.1:${port}`;
+
+  const results = [];
+  async function test(name, fn) {
+    try {
+      await fn();
+      results.push({ name, ok: true });
+      console.log(`PASS  ${name}`);
+    } catch (err) {
+      results.push({ name, ok: false, err: err.message });
+      console.error(`FAIL  ${name}: ${err.message}`);
+    }
+  }
+
+  let cookieA = '';
+  let cookieB = '';
+  let userBId = '';
+  let userBSubId = '';
+  let userBSlotId = '';
+  let userBLogId = '';
+
+  try {
+    await test('Unauthenticated access to /api/auth/me returns 401', async () => {
+      const r = await req(baseUrl, '/api/auth/me');
+      assert.equal(r.status, 401);
+      assert.match(r.headers.get('cache-control') || '', /no-store/);
+    });
+
+    await test('Unauthenticated access to /api/me/dashboard returns 401', async () => {
+      const r = await req(baseUrl, '/api/me/dashboard');
+      assert.equal(r.status, 401);
+    });
+
+    await test('Faculty and Admin routes do not exist (404)', async () => {
+      assert.equal((await req(baseUrl, '/api/faculty/assignments')).status, 404);
+      assert.equal((await req(baseUrl, '/api/admin/overview')).status, 404);
+    });
+
+    await test('Student A registers with free-text class & starts completely empty', async () => {
+      const reg = await req(baseUrl, '/api/auth/register', {
+        method: 'POST',
+        body: {
+          fullName: 'Aarav Sharma',
+          email: 'aarav@college.edu',
+          password: 'Student@123',
+          rollNumber: '24CSE001',
+          className: 'CSE-5A',
+          branch: 'CSE',
+          semester: 5,
+        },
+      });
+      assert.equal(reg.status, 201);
+      assert.equal(reg.json.user.rollNumber, '24CSE001');
+      assert.equal(reg.json.user.className, 'CSE-5A');
+      assert.equal(reg.json.user.password_hash, undefined);
+      assert.match(reg.headers.get('set-cookie') || '', /HttpOnly/i);
+      cookieA = reg.setCookie;
+
+      const dash = await req(baseUrl, '/api/me/dashboard', { cookie: cookieA });
+      assert.equal(dash.status, 200);
+      assert.equal(dash.json.subjects.length, 0);
+      assert.equal(dash.json.logs.length, 0);
+    });
+
+    await test('Reset endpoint always clears register and never loads sample classes', async () => {
+      const sub = await req(baseUrl, '/api/me/subjects', {
+        method: 'POST',
+        cookie: cookieA,
+        body: { code: 'OS', name: 'Operating Systems', type: 'Lecture', color: 'sky', present: 5, total: 6 },
+      });
+      assert.equal(sub.status, 201);
+
+      const reset = await req(baseUrl, '/api/me/reset', {
+        method: 'POST',
+        cookie: cookieA,
+        body: { mode: 'sample' },
+      });
+      assert.equal(reset.status, 200);
+      assert.equal(reset.json.subjects.length, 0);
+      assert.equal(reset.json.timetable.length, 0);
+      assert.equal(reset.json.logs.length, 0);
+    });
+
+    await test('Student B signs up with free-text class/branch/semester & starts isolated', async () => {
+      const reg = await req(baseUrl, '/api/auth/register', {
+        method: 'POST',
+        body: {
+          fullName: 'Meera Nair',
+          email: 'meera@college.edu',
+          password: 'MyPassword@1',
+          rollNumber: '25MECH014',
+          className: 'MECH-3B',
+          branch: 'MECH',
+          semester: 3,
+        },
+      });
+      assert.equal(reg.status, 201);
+      assert.equal(reg.json.user.className, 'MECH-3B');
+      assert.equal(reg.json.user.branch, 'MECH');
+      assert.equal(reg.json.user.semester, 3);
+      userBId = reg.json.user.id;
+      cookieB = reg.setCookie;
+
+      const dash = await req(baseUrl, '/api/me/dashboard', { cookie: cookieB });
+      assert.equal(dash.status, 200);
+      assert.equal(dash.json.subjects.length, 0);
+      assert.equal(dash.json.logs.length, 0);
+      userBSlotId = dash.json.timeSlots[0].id;
+    });
+
+    await test('Student B adds own subject, marks attendance & assigns timetable cell', async () => {
+      const subRes = await req(baseUrl, '/api/me/subjects', {
+        method: 'POST',
+        cookie: cookieB,
+        body: { code: 'THERMO', name: 'Thermodynamics', type: 'Lecture', color: 'peach', present: 10, total: 12 },
+      });
+      assert.equal(subRes.status, 201);
+      userBSubId = subRes.json.subject.id;
+
+      const attRes = await req(baseUrl, '/api/me/attendance', {
+        method: 'POST',
+        cookie: cookieB,
+        body: { subjectId: userBSubId, slotId: userBSlotId, date: '2026-12-28', status: 'present' },
+      });
+      assert.equal(attRes.status, 200);
+      userBLogId = attRes.json.logId;
+      assert.equal(attRes.json.subjects[0].present, 11);
+      assert.equal(attRes.json.subjects[0].total, 13);
+
+      const ttRes = await req(baseUrl, '/api/me/timetable/cell', {
+        method: 'PUT',
+        cookie: cookieB,
+        body: { day: 'Mon', slotId: userBSlotId, subjectId: userBSubId },
+      });
+      assert.equal(ttRes.status, 200);
+      assert.equal(ttRes.json.timetable.length, 1);
+    });
+
+    await test('Student A cannot read Student B via URL path (403)', async () => {
+      const r = await req(baseUrl, `/api/students/${userBId}/attendance`, { cookie: cookieA });
+      assert.equal(r.status, 403);
+    });
+
+    await test('Student A cannot read Student B via ?studentId= or ?userId= (403)', async () => {
+      assert.equal(
+        (await req(baseUrl, `/api/me/dashboard?studentId=${userBId}`, { cookie: cookieA })).status,
+        403
+      );
+      assert.equal(
+        (await req(baseUrl, `/api/me/dashboard?userId=${userBId}`, { cookie: cookieA })).status,
+        403
+      );
+    });
+
+    await test('Student A cannot PATCH or DELETE Student B subject (404)', async () => {
+      assert.equal(
+        (await req(baseUrl, `/api/me/subjects/${userBSubId}`, {
+          method: 'PATCH',
+          cookie: cookieA,
+          body: { name: 'Hacked' },
+        })).status,
+        404
+      );
+      assert.equal(
+        (await req(baseUrl, `/api/me/subjects/${userBSubId}`, {
+          method: 'DELETE',
+          cookie: cookieA,
+        })).status,
+        404
+      );
+    });
+
+    await test('Student A cannot mark attendance against Student B subject (403)', async () => {
+      const r = await req(baseUrl, '/api/me/attendance', {
+        method: 'POST',
+        cookie: cookieA,
+        body: { subjectId: userBSubId, slotId: 'extra-1', date: '2026-12-28', status: 'absent' },
+      });
+      assert.equal(r.status, 403);
+    });
+
+    await test('Student A cannot undo Student B attendance log or delete B slot (404)', async () => {
+      assert.equal(
+        (await req(baseUrl, `/api/me/attendance/${userBLogId}`, {
+          method: 'DELETE',
+          cookie: cookieA,
+        })).status,
+        404
+      );
+      assert.equal(
+        (await req(baseUrl, `/api/me/timetable/slots/${userBSlotId}`, {
+          method: 'DELETE',
+          cookie: cookieA,
+        })).status,
+        404
+      );
+    });
+
+    await test('Student B data remains completely untouched after Student A attacks', async () => {
+      const dash = await req(baseUrl, '/api/me/dashboard', { cookie: cookieB });
+      assert.equal(dash.status, 200);
+      assert.equal(dash.json.subjects[0].name, 'Thermodynamics');
+      assert.equal(dash.json.subjects[0].present, 11);
+      assert.equal(dash.json.subjects[0].total, 13);
+    });
+
+    await test('Logout revokes server session token (reusing cookie returns 401)', async () => {
+      const out = await req(baseUrl, '/api/auth/logout', { method: 'POST', cookie: cookieA });
+      assert.equal(out.status, 200);
+      assert.equal((await req(baseUrl, '/api/me/dashboard', { cookie: cookieA })).status, 401);
+    });
+  } finally {
+    server.close();
+  }
+
+  const failed = results.filter((r) => !r.ok);
+  console.log(`\nSummary: ${results.length - failed.length}/${results.length} passed`);
+  if (failed.length > 0) process.exit(1);
+}
+
+runTests();

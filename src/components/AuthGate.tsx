@@ -17,7 +17,7 @@ export const AuthGate: React.FC<AuthGateProps> = ({ onAuthenticated }) => {
   const [rollNumber, setRollNumber] = useState('');
   const [className, setClassName] = useState('');
   const [branch, setBranch] = useState('');
-  const [semester, setSemester] = useState('1');
+  const [semester, setSemester] = useState('');
 
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -54,7 +54,7 @@ export const AuthGate: React.FC<AuthGateProps> = ({ onAuthenticated }) => {
   };
 
   return (
-    <div className="register-margin flex min-h-screen flex-col items-center justify-center px-4 py-10">
+    <div className="register-margin flex min-h-screen flex-col items-center px-4 py-8 sm:justify-center sm:py-12">
       <div className="w-full max-w-md">
         <div className="mb-6 flex justify-center">
           <BrandLogo />
@@ -141,7 +141,7 @@ export const AuthGate: React.FC<AuthGateProps> = ({ onAuthenticated }) => {
                       required
                       value={rollNumber}
                       onChange={(e) => setRollNumber(e.target.value)}
-                      placeholder="e.g. 24CSE042"
+                      placeholder="Roll number"
                       className="mt-1 w-full rounded-lg border-2 border-ink bg-white px-3 py-2 text-sm font-bold uppercase focus:outline-none focus:ring-2 focus:ring-highlight"
                     />
                   </div>
@@ -154,7 +154,7 @@ export const AuthGate: React.FC<AuthGateProps> = ({ onAuthenticated }) => {
                       required
                       value={className}
                       onChange={(e) => setClassName(e.target.value)}
-                      placeholder="e.g. CSE-5A"
+                      placeholder="Section / class"
                       className="mt-1 w-full rounded-lg border-2 border-ink bg-white px-3 py-2 text-sm font-bold focus:outline-none focus:ring-2 focus:ring-highlight"
                     />
                   </div>
@@ -168,7 +168,7 @@ export const AuthGate: React.FC<AuthGateProps> = ({ onAuthenticated }) => {
                       type="text"
                       value={branch}
                       onChange={(e) => setBranch(e.target.value)}
-                      placeholder="e.g. CSE, ECE"
+                      placeholder="Branch"
                       className="mt-1 w-full rounded-lg border-2 border-ink bg-white px-3 py-2 text-sm font-bold uppercase focus:outline-none focus:ring-2 focus:ring-highlight"
                     />
                   </div>
@@ -183,6 +183,7 @@ export const AuthGate: React.FC<AuthGateProps> = ({ onAuthenticated }) => {
                       required
                       value={semester}
                       onChange={(e) => setSemester(e.target.value)}
+                      placeholder="e.g. 3"
                       className="mt-1 w-full rounded-lg border-2 border-ink bg-white px-3 py-2 text-sm font-bold focus:outline-none focus:ring-2 focus:ring-highlight"
                     />
                   </div>

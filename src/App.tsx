@@ -273,6 +273,19 @@ export function App() {
     }
   };
 
+  const handleGenerateSlots = async (
+    slots: { start: string; end: string }[],
+    replaceExisting: boolean
+  ) => {
+    try {
+      const res = await api.generateTimeSlots(slots, replaceExisting);
+      setDashboard(res);
+      showToast(`Created ${slots.length} time slot${slots.length === 1 ? '' : 's'}`);
+    } catch (err) {
+      refreshAfterError(err);
+    }
+  };
+
   const handleDeleteSlot = async (slotId: string) => {
     try {
       const res = await api.deleteTimeSlot(slotId);
@@ -489,6 +502,7 @@ export function App() {
             geminiApiKey={geminiApiKey}
             onSetCell={handleSetCell}
             onAddSlot={handleAddSlot}
+            onGenerateSlots={handleGenerateSlots}
             onDeleteSlot={handleDeleteSlot}
             onBulkImport={handleBulkImport}
             onOpenSettings={() => setSettingsOpen(true)}

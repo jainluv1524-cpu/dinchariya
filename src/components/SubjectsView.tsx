@@ -80,8 +80,8 @@ export const SubjectsView: React.FC<SubjectsViewProps> = ({
     setName('');
     setType('Lecture');
     setColor(COLOR_OPTIONS[subjects.length % COLOR_OPTIONS.length]);
-    setPresent(15);
-    setTotal(20);
+    setPresent(0);
+    setTotal(0);
     setCustomTarget('');
     setModalOpen(true);
   };
@@ -485,7 +485,7 @@ export const SubjectsView: React.FC<SubjectsViewProps> = ({
                     maxLength={8}
                     value={code}
                     onChange={(e) => setCode(e.target.value)}
-                    placeholder="DBMS"
+                    placeholder="Code"
                     className="mt-1 w-full rounded-lg border-2 border-ink bg-white px-3 py-2 text-sm font-extrabold uppercase"
                   />
                 </div>
@@ -495,7 +495,7 @@ export const SubjectsView: React.FC<SubjectsViewProps> = ({
                     type="text"
                     value={name}
                     onChange={(e) => setName(e.target.value)}
-                    placeholder="Database Management"
+                    placeholder="Subject name"
                     className="mt-1 w-full rounded-lg border-2 border-ink bg-white px-3 py-2 text-sm font-semibold"
                   />
                 </div>

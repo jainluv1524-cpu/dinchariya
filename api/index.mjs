@@ -235,21 +235,6 @@ async function requireAuth(sql, req, res) {
   return auth;
 }
 
-async function insertDefaultSlotsForUser(sql, userId) {
-  const defaults = [
-    ['09:00', '10:00', '9:00 AM'],
-    ['10:00', '11:00', '10:00 AM'],
-    ['11:15', '12:15', '11:15 AM'],
-    ['14:00', '16:00', '2:00 PM'],
-  ];
-  for (const [start, end, label] of defaults) {
-    await sql`
-      INSERT INTO time_slots (id, user_id, start_time, end_time, label)
-      VALUES (${newId('slot')}, ${userId}, ${start}, ${end}, ${label})
-    `;
-  }
-}
-
 async function buildDashboardPayload(sql, userId) {
   const user = await getSanitizedUser(sql, userId);
   if (!user) return null;
@@ -391,7 +376,6 @@ export default async function handler(req, res) {
           ${semester}, 75, ${now}
         )
       `;
-      await insertDefaultSlotsForUser(sql, userId);
 
       const rawToken = generateSessionToken();
       await sql`
@@ -720,6 +704,31 @@ export default async function handler(req, res) {
         return sendJson(res, 201, await buildDashboardPayload(sql, userId));
       }
 
+      if (method === 'POST' && pathname === '/api/me/timetable/slots/batch') {
+        const body = await readJsonBody(req);
+        const slots = Array.isArray(body.slots) ? body.slots : [];
+        const replaceExisting = Boolean(body.replaceExisting);
+
+        if (slots.length === 0 || slots.length > 20) {
+          return sendJson(res, 400, { error: 'Provide between 1 and 20 time slots.' });
+        }
+
+        if (replaceExisting) {
+          await sql`DELETE FROM timetable_entries WHERE user_id = ${userId}`;
+          await sql`DELETE FROM time_slots WHERE user_id = ${userId}`;
+        }
+        for (const sl of slots) {
+          const start = String(sl.start ?? '').trim();
+          const end = String(sl.end ?? '').trim();
+          if (!start || !end) continue;
+          await sql`
+            INSERT INTO time_slots (id, user_id, start_time, end_time, label)
+            VALUES (${newId('slot')}, ${userId}, ${start}, ${end}, ${formatTimeLabel(start)})
+          `;
+        }
+        return sendJson(res, 201, await buildDashboardPayload(sql, userId));
+      }
+
       const slotMatch = matchPath('/api/me/timetable/slots/:slotId', pathname);
       if (slotMatch && method === 'DELETE') {
         const deleted = await sql`
@@ -796,7 +805,6 @@ export default async function handler(req, res) {
         await sql`DELETE FROM timetable_entries WHERE user_id = ${userId}`;
         await sql`DELETE FROM subjects WHERE user_id = ${userId}`;
         await sql`DELETE FROM time_slots WHERE user_id = ${userId}`;
-        await insertDefaultSlotsForUser(sql, userId);
         return sendJson(res, 200, await buildDashboardPayload(sql, userId));
       }
 

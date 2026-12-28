@@ -128,6 +128,11 @@ export const api = {
       method: 'POST',
       body: JSON.stringify({ start, end }),
     }),
+  generateTimeSlots: (slots: { start: string; end: string }[], replaceExisting = false) =>
+    request<StudentDashboardResponse>('/api/me/timetable/slots/batch', {
+      method: 'POST',
+      body: JSON.stringify({ slots, replaceExisting }),
+    }),
   deleteTimeSlot: (slotId: string) =>
     request<StudentDashboardResponse>(
       `/api/me/timetable/slots/${encodeURIComponent(slotId)}`,

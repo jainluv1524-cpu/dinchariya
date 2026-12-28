@@ -159,7 +159,7 @@ export const TripSimulatorView: React.FC<TripSimulatorViewProps> = ({
     <div className="space-y-6">
       {/* Dramatic Trip Simulator Banner (inspired by the video's "sabse khatarnak: TRIP SIMULATOR") */}
       <div className="flex flex-col gap-3 sm:flex-row sm:items-end sm:justify-between">
-        <div>
+        <div className="flex flex-col items-start">
           <div className="inline-flex items-center gap-2">
             <span className="font-hand text-sm font-bold italic text-sky-deep">
               sabse khatarnak:
@@ -169,10 +169,10 @@ export const TripSimulatorView: React.FC<TripSimulatorViewProps> = ({
               LIVE
             </span>
           </div>
-          <h1 className="mt-1 inline-block -rotate-1 rounded-lg border-2 border-ink bg-[#1e242b] px-4 py-1 font-hand text-3xl font-bold uppercase tracking-wider text-highlight shadow-ink sm:text-4xl">
+          <h1 className="mt-2.5 inline-block rounded-lg border-2 border-ink bg-[#1e242b] px-4 py-1 font-hand text-3xl font-bold uppercase tracking-wider text-highlight shadow-ink sm:text-4xl">
             TRIP SIMULATOR
           </h1>
-          <p className="mt-2 text-sm text-muted">
+          <p className="mt-2.5 text-sm text-muted">
             Ghar jaane se pehle hi dekh lo attendance kitni giregi — real timetable ke
             hisaab se.
           </p>

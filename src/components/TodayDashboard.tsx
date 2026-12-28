@@ -75,9 +75,9 @@ export const TodayDashboard: React.FC<TodayDashboardProps> = ({
   const [extraSubjectId, setExtraSubjectId] = useState<string>(subjects[0]?.id ?? '');
   const [extraStatus, setExtraStatus] = useState<AttendanceStatus>('present');
 
-  // Quick Bunk Ki Maths scratchpad state (starts at the iconic 30 / 40 from the video!)
-  const [calcPresent, setCalcPresent] = useState(30);
-  const [calcTotal, setCalcTotal] = useState(40);
+  // Quick Bunk Ki Maths scratchpad state (starts empty at 0 — no prefilled dummy numbers)
+  const [calcPresent, setCalcPresent] = useState(0);
+  const [calcTotal, setCalcTotal] = useState(0);
   const [calcSkip, setCalcSkip] = useState(1);
 
   const subjectMap = useMemo(() => {
@@ -194,7 +194,7 @@ export const TodayDashboard: React.FC<TodayDashboardProps> = ({
       </div>
 
       {/* Main grid: Hero Overall + "Did You Attend?" prompt */}
-      <div className="grid gap-5 lg:grid-cols-12">
+      <div className="grid items-stretch gap-5 lg:grid-cols-12">
         {/* Left: Did You Attend? 1-Tap Prompt */}
         <section className="ink-card tape-strip flex flex-col justify-between p-5 lg:col-span-7">
           <div>
@@ -468,7 +468,7 @@ export const TodayDashboard: React.FC<TodayDashboardProps> = ({
       )}
 
       {/* Lower grid: Today's Timetable Timeline + Bunk Ki Maths Scratchpad */}
-      <div className="grid gap-5 lg:grid-cols-12">
+      <div className="grid items-stretch gap-5 lg:grid-cols-12">
         {/* Today's Classes Timeline */}
         <section className="ink-card p-5 lg:col-span-7">
           <div className="flex flex-wrap items-center justify-between gap-2">

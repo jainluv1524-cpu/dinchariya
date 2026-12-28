@@ -25,18 +25,18 @@
   position: relative;
 }
 
-@media (min-width: 768px) {
+@media (min-width: 1120px) {
   .register-margin::before {
     content: '';
     position: fixed;
     top: 0;
     bottom: 0;
-    left: max(20px, calc(50% - 560px));
+    left: calc(50% - 536px);
     width: 2px;
     background: linear-gradient(
       to right,
-      rgba(207, 68, 56, 0.32),
-      rgba(207, 68, 56, 0.32)
+      rgba(207, 68, 56, 0.3),
+      rgba(207, 68, 56, 0.3)
     );
     pointer-events: none;
     z-index: 0;

@@ -2,11 +2,7 @@ import http from 'node:http';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath, URL } from 'node:url';
-import {
-  initDatabase,
-  insertDefaultSlotsForUser,
-  newId,
-} from './db.mjs';
+import { initDatabase, newId } from './db.mjs';
 import {
   SESSION_COOKIE_NAME,
   buildClearSessionCookie,
@@ -364,8 +360,6 @@ export function createAppServer({ dbPath } = {}) {
             semester,
             Date.now()
           );
-          // Give each new student default starter time slots (empty subjects — they enter their own classes!)
-          insertDefaultSlotsForUser(db, userId);
           db.exec('COMMIT');
         } catch (err) {
           db.exec('ROLLBACK');
@@ -705,6 +699,38 @@ export function createAppServer({ dbPath } = {}) {
           return sendJson(res, 201, buildDashboardPayload(userId));
         }
 
+        if (method === 'POST' && pathname === '/api/me/timetable/slots/batch') {
+          const body = await readJsonBody(req);
+          const slots = Array.isArray(body.slots) ? body.slots : [];
+          const replaceExisting = Boolean(body.replaceExisting);
+
+          if (slots.length === 0 || slots.length > 20) {
+            return sendJson(res, 400, { error: 'Provide between 1 and 20 time slots.' });
+          }
+
+          db.exec('BEGIN');
+          try {
+            if (replaceExisting) {
+              db.prepare('DELETE FROM timetable_entries WHERE user_id = ?').run(userId);
+              db.prepare('DELETE FROM time_slots WHERE user_id = ?').run(userId);
+            }
+            const ins = db.prepare(
+              'INSERT INTO time_slots (id, user_id, start_time, end_time, label) VALUES (?, ?, ?, ?, ?)'
+            );
+            for (const sl of slots) {
+              const start = String(sl.start ?? '').trim();
+              const end = String(sl.end ?? '').trim();
+              if (!start || !end) continue;
+              ins.run(newId('slot'), userId, start, end, formatTimeLabel(start));
+            }
+            db.exec('COMMIT');
+          } catch (err) {
+            db.exec('ROLLBACK');
+            throw err;
+          }
+          return sendJson(res, 201, buildDashboardPayload(userId));
+        }
+
         const slotMatch = matchPath('/api/me/timetable/slots/:slotId', pathname);
         if (slotMatch && method === 'DELETE') {
           const info = db
@@ -791,7 +817,6 @@ export function createAppServer({ dbPath } = {}) {
           db.prepare('DELETE FROM timetable_entries WHERE user_id = ?').run(userId);
           db.prepare('DELETE FROM subjects WHERE user_id = ?').run(userId);
           db.prepare('DELETE FROM time_slots WHERE user_id = ?').run(userId);
-          insertDefaultSlotsForUser(db, userId);
           return sendJson(res, 200, buildDashboardPayload(userId));
         }
 

@@ -18,7 +18,6 @@ export function initDatabase(customDbPath) {
   db.exec('PRAGMA foreign_keys = ON;');
   db.exec('PRAGMA journal_mode = WAL;');
 
-  // If an older multi-role schema exists without `class_name` on `users`, migrate cleanly
   const existingCols = db.prepare('PRAGMA table_info(users)').all();
   if (existingCols.length > 0 && !existingCols.some((c) => c.name === 'class_name')) {
     db.exec('PRAGMA foreign_keys = OFF;');
@@ -112,21 +111,4 @@ export function initDatabase(customDbPath) {
 
 export function newId(prefix) {
   return `${prefix}-${crypto.randomUUID().slice(0, 8)}`;
-}
-
-export function insertDefaultSlotsForUser(db, userId) {
-  const ins = db.prepare(
-    'INSERT INTO time_slots (id, user_id, start_time, end_time, label) VALUES (?, ?, ?, ?, ?)'
-  );
-  const defaults = [
-    ['09:00', '10:00', '9:00 AM'],
-    ['10:00', '11:00', '10:00 AM'],
-    ['11:15', '12:15', '11:15 AM'],
-    ['14:00', '16:00', '2:00 PM'],
-  ];
-  return defaults.map(([start, end, label]) => {
-    const id = newId('slot');
-    ins.run(id, userId, start, end, label);
-    return { id, start, end, label };
-  });
 }

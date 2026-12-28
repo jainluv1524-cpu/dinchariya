@@ -166,7 +166,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                 type="text"
                 value={className}
                 onChange={(e) => setClassName(e.target.value)}
-                placeholder="CSE-5A"
+                placeholder="Class / section"
                 className="mt-1 w-full rounded-lg border-2 border-ink bg-white px-2.5 py-2 text-sm font-bold focus:outline-none focus:ring-2 focus:ring-highlight"
               />
             </div>
@@ -178,7 +178,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                 type="text"
                 value={branch}
                 onChange={(e) => setBranch(e.target.value)}
-                placeholder="CSE"
+                placeholder="Branch"
                 className="mt-1 w-full rounded-lg border-2 border-ink bg-white px-2.5 py-2 text-sm font-bold uppercase focus:outline-none focus:ring-2 focus:ring-highlight"
               />
             </div>

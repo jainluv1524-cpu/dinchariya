@@ -91,6 +91,7 @@ async function runTests() {
       const dash = await req(baseUrl, '/api/me/dashboard', { cookie: cookieA });
       assert.equal(dash.status, 200);
       assert.equal(dash.json.subjects.length, 0);
+      assert.equal(dash.json.timeSlots.length, 0);
       assert.equal(dash.json.logs.length, 0);
     });
 
@@ -136,8 +137,28 @@ async function runTests() {
       const dash = await req(baseUrl, '/api/me/dashboard', { cookie: cookieB });
       assert.equal(dash.status, 200);
       assert.equal(dash.json.subjects.length, 0);
+      assert.equal(dash.json.timeSlots.length, 0);
       assert.equal(dash.json.logs.length, 0);
-      userBSlotId = dash.json.timeSlots[0].id;
+
+      // Student creates their own custom 6 classes/day time slots!
+      const batch = await req(baseUrl, '/api/me/timetable/slots/batch', {
+        method: 'POST',
+        cookie: cookieB,
+        body: {
+          replaceExisting: true,
+          slots: [
+            { start: '08:30', end: '09:20' },
+            { start: '09:20', end: '10:10' },
+            { start: '10:25', end: '11:15' },
+            { start: '11:15', end: '12:05' },
+            { start: '13:00', end: '13:50' },
+            { start: '13:50', end: '14:40' },
+          ],
+        },
+      });
+      assert.equal(batch.status, 201);
+      assert.equal(batch.json.timeSlots.length, 6);
+      userBSlotId = batch.json.timeSlots[0].id;
     });
 
     await test('Student B adds own subject, marks attendance & assigns timetable cell', async () => {

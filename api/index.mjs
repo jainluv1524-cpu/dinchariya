@@ -1,0 +1,817 @@
+import crypto from 'node:crypto';
+import { neon } from '@neondatabase/serverless';
+import {
+  SESSION_COOKIE_NAME,
+  buildClearSessionCookie,
+  buildSessionCookie,
+  generateSessionToken,
+  getSessionExpiry,
+  hashPassword,
+  hashSessionToken,
+  isValidEmail,
+  parseCookies,
+  sanitizeEmail,
+  verifyPassword,
+} from '../server/auth.mjs';
+
+const VALID_STATUSES = new Set(['present', 'absent', 'cancelled']);
+const VALID_COLORS = new Set(['sky', 'peach', 'mint', 'lavender', 'coral', 'highlight']);
+const VALID_SUBJECT_TYPES = new Set(['Lecture', 'Lab', 'Tutorial']);
+const VALID_DAYS = new Set(['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat']);
+
+let schemaReadyPromise = null;
+
+function newId(prefix) {
+  return `${prefix}-${crypto.randomUUID().slice(0, 8)}`;
+}
+
+function formatTimeLabel(hhmm) {
+  const [hStr, mStr] = String(hhmm).split(':');
+  let h = Number(hStr);
+  const m = Number(mStr) || 0;
+  if (!Number.isFinite(h)) return String(hhmm);
+  const suffix = h >= 12 ? 'PM' : 'AM';
+  h = h % 12 || 12;
+  return `${h}:${String(m).padStart(2, '0')} ${suffix}`;
+}
+
+function getSql() {
+  const connStr = process.env.DATABASE_URL || process.env.POSTGRES_URL;
+  if (!connStr) return null;
+  return neon(connStr);
+}
+
+async function ensureSchema(sql) {
+  if (!schemaReadyPromise) {
+    schemaReadyPromise = (async () => {
+      await sql`
+        CREATE TABLE IF NOT EXISTS users (
+          id TEXT PRIMARY KEY,
+          email TEXT NOT NULL UNIQUE,
+          password_hash TEXT NOT NULL,
+          full_name TEXT NOT NULL,
+          roll_number TEXT NOT NULL,
+          class_name TEXT NOT NULL,
+          branch TEXT NOT NULL DEFAULT '',
+          semester INTEGER NOT NULL DEFAULT 1,
+          target_percent INTEGER NOT NULL DEFAULT 75,
+          created_at BIGINT NOT NULL
+        )
+      `;
+      await sql`
+        CREATE TABLE IF NOT EXISTS sessions (
+          id TEXT PRIMARY KEY,
+          user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+          expires_at BIGINT NOT NULL,
+          created_at BIGINT NOT NULL
+        )
+      `;
+      await sql`
+        CREATE TABLE IF NOT EXISTS subjects (
+          id TEXT PRIMARY KEY,
+          user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+          code TEXT NOT NULL,
+          name TEXT NOT NULL,
+          type TEXT NOT NULL CHECK (type IN ('Lecture', 'Lab', 'Tutorial')),
+          color TEXT NOT NULL DEFAULT 'sky',
+          present_count INTEGER NOT NULL DEFAULT 0,
+          total_count INTEGER NOT NULL DEFAULT 0,
+          target_override INTEGER
+        )
+      `;
+      await sql`
+        CREATE TABLE IF NOT EXISTS time_slots (
+          id TEXT PRIMARY KEY,
+          user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+          start_time TEXT NOT NULL,
+          end_time TEXT NOT NULL,
+          label TEXT NOT NULL
+        )
+      `;
+      await sql`
+        CREATE TABLE IF NOT EXISTS timetable_entries (
+          id TEXT PRIMARY KEY,
+          user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+          day TEXT NOT NULL,
+          slot_id TEXT NOT NULL REFERENCES time_slots(id) ON DELETE CASCADE,
+          subject_id TEXT NOT NULL REFERENCES subjects(id) ON DELETE CASCADE,
+          UNIQUE(user_id, day, slot_id)
+        )
+      `;
+      await sql`
+        CREATE TABLE IF NOT EXISTS attendance_logs (
+          id TEXT PRIMARY KEY,
+          user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+          subject_id TEXT NOT NULL REFERENCES subjects(id) ON DELETE CASCADE,
+          date TEXT NOT NULL,
+          slot_id TEXT NOT NULL,
+          status TEXT NOT NULL CHECK (status IN ('present', 'absent', 'cancelled')),
+          note TEXT,
+          timestamp BIGINT NOT NULL
+        )
+      `;
+      await sql`CREATE INDEX IF NOT EXISTS idx_sessions_user ON sessions(user_id)`;
+      await sql`CREATE INDEX IF NOT EXISTS idx_subjects_user ON subjects(user_id)`;
+      await sql`CREATE INDEX IF NOT EXISTS idx_slots_user ON time_slots(user_id)`;
+      await sql`CREATE INDEX IF NOT EXISTS idx_timetable_user ON timetable_entries(user_id)`;
+      await sql`CREATE INDEX IF NOT EXISTS idx_logs_user ON attendance_logs(user_id)`;
+    })().catch((err) => {
+      schemaReadyPromise = null;
+      throw err;
+    });
+  }
+  return schemaReadyPromise;
+}
+
+function sendJson(res, status, payload, extraHeaders = {}) {
+  const body = JSON.stringify(payload);
+  res.writeHead(status, {
+    'Content-Type': 'application/json; charset=utf-8',
+    'Cache-Control': 'no-store, no-cache, must-revalidate, private',
+    Pragma: 'no-cache',
+    'X-Content-Type-Options': 'nosniff',
+    'X-Frame-Options': 'DENY',
+    'Referrer-Policy': 'same-origin',
+    ...extraHeaders,
+  });
+  res.end(body);
+}
+
+async function readJsonBody(req) {
+  if (req.body && typeof req.body === 'object') return req.body;
+  if (typeof req.body === 'string') {
+    return req.body.trim() ? JSON.parse(req.body) : {};
+  }
+  return new Promise((resolve, reject) => {
+    let raw = '';
+    req.on('data', (chunk) => {
+      raw += chunk;
+      if (raw.length > 1024 * 1024) {
+        reject(new Error('Payload too large'));
+        req.destroy();
+      }
+    });
+    req.on('end', () => {
+      if (!raw.trim()) return resolve({});
+      try {
+        resolve(JSON.parse(raw));
+      } catch {
+        reject(new Error('Invalid JSON body'));
+      }
+    });
+    req.on('error', reject);
+  });
+}
+
+function matchPath(pattern, pathname) {
+  const patParts = pattern.split('/').filter(Boolean);
+  const pathParts = pathname.split('/').filter(Boolean);
+  if (patParts.length !== pathParts.length) return null;
+  const params = {};
+  for (let i = 0; i < patParts.length; i += 1) {
+    if (patParts[i].startsWith(':')) {
+      params[patParts[i].slice(1)] = decodeURIComponent(pathParts[i]);
+    } else if (patParts[i] !== pathParts[i]) {
+      return null;
+    }
+  }
+  return params;
+}
+
+function formatUserRow(u) {
+  if (!u) return null;
+  return {
+    id: u.id,
+    email: u.email,
+    fullName: u.full_name,
+    rollNumber: u.roll_number,
+    className: u.class_name,
+    branch: u.branch,
+    semester: Number(u.semester),
+    targetPercent: Number(u.target_percent),
+    createdAt: Number(u.created_at),
+  };
+}
+
+async function getSanitizedUser(sql, userId) {
+  const rows = await sql`
+    SELECT id, email, full_name, roll_number, class_name, branch, semester, target_percent, created_at
+    FROM users WHERE id = ${userId}
+  `;
+  return formatUserRow(rows[0]);
+}
+
+async function getAuthUser(sql, req) {
+  const cookies = parseCookies(req.headers.cookie);
+  const rawToken = cookies[SESSION_COOKIE_NAME];
+  if (!rawToken) return null;
+
+  const tokenHash = hashSessionToken(rawToken);
+  const rows = await sql`
+    SELECT id, user_id, expires_at FROM sessions WHERE id = ${tokenHash}
+  `;
+  const session = rows[0];
+  if (!session) return null;
+
+  if (Number(session.expires_at) < Date.now()) {
+    await sql`DELETE FROM sessions WHERE id = ${tokenHash}`;
+    return null;
+  }
+
+  const user = await getSanitizedUser(sql, session.user_id);
+  if (!user) {
+    await sql`DELETE FROM sessions WHERE id = ${tokenHash}`;
+    return null;
+  }
+  return { user, sessionHash: tokenHash };
+}
+
+async function requireAuth(sql, req, res) {
+  const auth = await getAuthUser(sql, req);
+  if (!auth) {
+    sendJson(res, 401, { error: 'Authentication required. Please sign in.' });
+    return null;
+  }
+  return auth;
+}
+
+async function insertDefaultSlotsForUser(sql, userId) {
+  const defaults = [
+    ['09:00', '10:00', '9:00 AM'],
+    ['10:00', '11:00', '10:00 AM'],
+    ['11:15', '12:15', '11:15 AM'],
+    ['14:00', '16:00', '2:00 PM'],
+  ];
+  for (const [start, end, label] of defaults) {
+    await sql`
+      INSERT INTO time_slots (id, user_id, start_time, end_time, label)
+      VALUES (${newId('slot')}, ${userId}, ${start}, ${end}, ${label})
+    `;
+  }
+}
+
+async function buildDashboardPayload(sql, userId) {
+  const user = await getSanitizedUser(sql, userId);
+  if (!user) return null;
+
+  const [subjectRows, timeSlots, timetable, logRows] = await Promise.all([
+    sql`
+      SELECT id, code, name, type, color,
+             present_count AS present, total_count AS total,
+             target_override AS "targetOverride"
+      FROM subjects WHERE user_id = ${userId} ORDER BY code ASC
+    `,
+    sql`
+      SELECT id, start_time AS start, end_time AS end, label
+      FROM time_slots WHERE user_id = ${userId} ORDER BY start_time ASC
+    `,
+    sql`
+      SELECT id, day, slot_id AS "slotId", subject_id AS "subjectId"
+      FROM timetable_entries WHERE user_id = ${userId}
+    `,
+    sql`
+      SELECT id, date, slot_id AS "slotId", subject_id AS "subjectId",
+             status, note, timestamp
+      FROM attendance_logs WHERE user_id = ${userId}
+      ORDER BY timestamp DESC LIMIT 250
+    `,
+  ]);
+
+  return {
+    user,
+    subjects: subjectRows.map((s) => ({
+      ...s,
+      present: Number(s.present),
+      total: Number(s.total),
+      targetOverride: s.targetOverride ?? undefined,
+    })),
+    timeSlots,
+    timetable,
+    logs: logRows.map((l) => ({
+      ...l,
+      timestamp: Number(l.timestamp),
+    })),
+    settings: {
+      studentName: user.fullName,
+      targetPercent: user.targetPercent,
+      notificationsEnabled: false,
+      includeSaturdayInTrip: false,
+    },
+  };
+}
+
+export default async function handler(req, res) {
+  const sql = getSql();
+  if (!sql) {
+    return sendJson(res, 503, {
+      error:
+        'Database not connected. In Vercel go to Storage -> Create Neon Postgres database and connect it to this project, then redeploy.',
+    });
+  }
+
+  const url = new URL(req.url || '/', `https://${req.headers.host || 'localhost'}`);
+  const rewrittenPath = url.searchParams.get('__path');
+  const pathname = rewrittenPath ? (rewrittenPath.startsWith('/') ? rewrittenPath : `/${rewrittenPath}`) : url.pathname;
+  const method = (req.method || 'GET').toUpperCase();
+
+  try {
+    await ensureSchema(sql);
+
+    if (method === 'GET' && pathname === '/api/health') {
+      return sendJson(res, 200, { ok: true, service: 'dinchariya-vercel-neon' });
+    }
+
+    // ================================================================
+    // AUTH ENDPOINTS
+    // ================================================================
+    if (method === 'POST' && pathname === '/api/auth/login') {
+      const body = await readJsonBody(req);
+      const email = sanitizeEmail(body.email);
+      const password = String(body.password ?? '');
+
+      if (!email || !password) {
+        return sendJson(res, 400, { error: 'Email and password are required.' });
+      }
+
+      const rows = await sql`SELECT id, password_hash FROM users WHERE email = ${email}`;
+      const userRow = rows[0];
+      if (!userRow || !verifyPassword(password, userRow.password_hash)) {
+        return sendJson(res, 401, { error: 'Invalid email or password.' });
+      }
+
+      const rawToken = generateSessionToken();
+      await sql`
+        INSERT INTO sessions (id, user_id, expires_at, created_at)
+        VALUES (${hashSessionToken(rawToken)}, ${userRow.id}, ${getSessionExpiry()}, ${Date.now()})
+      `;
+
+      return sendJson(
+        res,
+        200,
+        { user: await getSanitizedUser(sql, userRow.id) },
+        { 'Set-Cookie': buildSessionCookie(rawToken) }
+      );
+    }
+
+    if (method === 'POST' && pathname === '/api/auth/register') {
+      const body = await readJsonBody(req);
+      const fullName = String(body.fullName ?? '').trim();
+      const email = sanitizeEmail(body.email);
+      const password = String(body.password ?? '');
+      const rollNumber = String(body.rollNumber ?? '').trim().toUpperCase();
+      const className = String(body.className ?? '').trim();
+      const branch = String(body.branch ?? '').trim().toUpperCase();
+      const semester = Math.min(12, Math.max(1, Number(body.semester) || 1));
+
+      if (!fullName || !email || !password || !rollNumber || !className) {
+        return sendJson(res, 400, {
+          error: 'Full name, email, password, roll number, and class name are required.',
+        });
+      }
+      if (!isValidEmail(email)) {
+        return sendJson(res, 400, { error: 'Please enter a valid email address.' });
+      }
+      if (password.length < 8) {
+        return sendJson(res, 400, { error: 'Password must be at least 8 characters.' });
+      }
+
+      const existing = await sql`SELECT 1 FROM users WHERE email = ${email}`;
+      if (existing.length > 0) {
+        return sendJson(res, 409, { error: 'An account with this email already exists.' });
+      }
+
+      const userId = newId('usr-stu');
+      const now = Date.now();
+      await sql`
+        INSERT INTO users
+          (id, email, password_hash, full_name, roll_number, class_name, branch, semester, target_percent, created_at)
+        VALUES (
+          ${userId}, ${email}, ${hashPassword(password)}, ${fullName},
+          ${rollNumber}, ${className.slice(0, 40)}, ${branch.slice(0, 20)},
+          ${semester}, 75, ${now}
+        )
+      `;
+      await insertDefaultSlotsForUser(sql, userId);
+
+      const rawToken = generateSessionToken();
+      await sql`
+        INSERT INTO sessions (id, user_id, expires_at, created_at)
+        VALUES (${hashSessionToken(rawToken)}, ${userId}, ${getSessionExpiry()}, ${now})
+      `;
+
+      return sendJson(
+        res,
+        201,
+        { user: await getSanitizedUser(sql, userId) },
+        { 'Set-Cookie': buildSessionCookie(rawToken) }
+      );
+    }
+
+    if (method === 'POST' && pathname === '/api/auth/logout') {
+      const cookies = parseCookies(req.headers.cookie);
+      const rawToken = cookies[SESSION_COOKIE_NAME];
+      if (rawToken) {
+        await sql`DELETE FROM sessions WHERE id = ${hashSessionToken(rawToken)}`;
+      }
+      return sendJson(res, 200, { ok: true }, { 'Set-Cookie': buildClearSessionCookie() });
+    }
+
+    if (method === 'GET' && pathname === '/api/auth/me') {
+      const auth = await requireAuth(sql, req, res);
+      if (!auth) return;
+      return sendJson(res, 200, { user: auth.user });
+    }
+
+    // Explicit anti-IDOR route
+    const studentAttMatch = matchPath('/api/students/:studentId/attendance', pathname);
+    if (method === 'GET' && studentAttMatch) {
+      const auth = await requireAuth(sql, req, res);
+      if (!auth) return;
+      if (studentAttMatch.studentId !== auth.user.id) {
+        return sendJson(res, 403, {
+          error: 'Forbidden: you can only view your own private attendance records.',
+        });
+      }
+      return sendJson(res, 200, await buildDashboardPayload(sql, auth.user.id));
+    }
+
+    // ================================================================
+    // STUDENT PRIVATE SELF-SERVICE ENDPOINTS
+    // ================================================================
+    if (pathname.startsWith('/api/me')) {
+      const auth = await requireAuth(sql, req, res);
+      if (!auth) return;
+      const userId = auth.user.id;
+
+      if (method === 'GET' && pathname === '/api/me/dashboard') {
+        const qsStudentId = url.searchParams.get('studentId') || url.searchParams.get('userId');
+        if (qsStudentId && qsStudentId !== userId) {
+          return sendJson(res, 403, {
+            error: "Forbidden: you cannot access another student's attendance.",
+          });
+        }
+        return sendJson(res, 200, await buildDashboardPayload(sql, userId));
+      }
+
+      if (method === 'PATCH' && pathname === '/api/me/settings') {
+        const body = await readJsonBody(req);
+        const current = await getSanitizedUser(sql, userId);
+        const fullName =
+          typeof body.fullName === 'string' && body.fullName.trim()
+            ? body.fullName.trim().slice(0, 80)
+            : current.fullName;
+        const rollNumber =
+          typeof body.rollNumber === 'string' && body.rollNumber.trim()
+            ? body.rollNumber.trim().toUpperCase().slice(0, 30)
+            : current.rollNumber;
+        const className =
+          typeof body.className === 'string' && body.className.trim()
+            ? body.className.trim().slice(0, 40)
+            : current.className;
+        const branch =
+          typeof body.branch === 'string'
+            ? body.branch.trim().toUpperCase().slice(0, 20)
+            : current.branch;
+        const semester =
+          body.semester !== undefined
+            ? Math.min(12, Math.max(1, Number(body.semester) || current.semester))
+            : current.semester;
+        const targetPercent =
+          body.targetPercent !== undefined
+            ? Math.min(99, Math.max(50, Math.round(Number(body.targetPercent) || current.targetPercent)))
+            : current.targetPercent;
+
+        await sql`
+          UPDATE users
+          SET full_name = ${fullName}, roll_number = ${rollNumber}, class_name = ${className},
+              branch = ${branch}, semester = ${semester}, target_percent = ${targetPercent}
+          WHERE id = ${userId}
+        `;
+        return sendJson(res, 200, { user: await getSanitizedUser(sql, userId) });
+      }
+
+      // SUBJECTS CRUD
+      if (method === 'POST' && pathname === '/api/me/subjects') {
+        const body = await readJsonBody(req);
+        const code = String(body.code ?? '').trim().toUpperCase().slice(0, 8);
+        const name = String(body.name ?? code).trim().slice(0, 80);
+        const type = VALID_SUBJECT_TYPES.has(body.type) ? body.type : 'Lecture';
+        const color = VALID_COLORS.has(body.color) ? body.color : 'sky';
+        const present = Math.max(0, Math.floor(Number(body.present) || 0));
+        const total = Math.max(present, Math.floor(Number(body.total) || 0));
+        const targetOverride =
+          body.targetOverride !== undefined && body.targetOverride !== null && body.targetOverride !== ''
+            ? Math.min(99, Math.max(50, Math.round(Number(body.targetOverride))))
+            : null;
+
+        if (!code) return sendJson(res, 400, { error: 'Subject code is required.' });
+
+        const id = newId('sub');
+        await sql`
+          INSERT INTO subjects (id, user_id, code, name, type, color, present_count, total_count, target_override)
+          VALUES (${id}, ${userId}, ${code}, ${name || code}, ${type}, ${color}, ${present}, ${total}, ${targetOverride})
+        `;
+
+        return sendJson(res, 201, {
+          subject: {
+            id,
+            code,
+            name: name || code,
+            type,
+            color,
+            present,
+            total,
+            targetOverride: targetOverride ?? undefined,
+          },
+        });
+      }
+
+      const subMatch = matchPath('/api/me/subjects/:subjectId', pathname);
+      if (subMatch && method === 'PATCH') {
+        const existingRows = await sql`
+          SELECT * FROM subjects WHERE id = ${subMatch.subjectId} AND user_id = ${userId}
+        `;
+        const existing = existingRows[0];
+        if (!existing) return sendJson(res, 404, { error: 'Subject not found in your account.' });
+
+        const body = await readJsonBody(req);
+        const code =
+          typeof body.code === 'string' && body.code.trim()
+            ? body.code.trim().toUpperCase().slice(0, 8)
+            : existing.code;
+        const name =
+          typeof body.name === 'string' && body.name.trim()
+            ? body.name.trim().slice(0, 80)
+            : existing.name;
+        const type = VALID_SUBJECT_TYPES.has(body.type) ? body.type : existing.type;
+        const color = VALID_COLORS.has(body.color) ? body.color : existing.color;
+        const present =
+          body.present !== undefined ? Math.max(0, Math.floor(Number(body.present) || 0)) : Number(existing.present_count);
+        const total =
+          body.total !== undefined
+            ? Math.max(present, Math.floor(Number(body.total) || 0))
+            : Math.max(present, Number(existing.total_count));
+        const targetOverride =
+          body.targetOverride === undefined
+            ? existing.target_override
+            : body.targetOverride === null || body.targetOverride === ''
+              ? null
+              : Math.min(99, Math.max(50, Math.round(Number(body.targetOverride))));
+
+        await sql`
+          UPDATE subjects
+          SET code = ${code}, name = ${name}, type = ${type}, color = ${color},
+              present_count = ${present}, total_count = ${total}, target_override = ${targetOverride}
+          WHERE id = ${subMatch.subjectId} AND user_id = ${userId}
+        `;
+
+        return sendJson(res, 200, {
+          subject: {
+            id: subMatch.subjectId,
+            code,
+            name,
+            type,
+            color,
+            present,
+            total,
+            targetOverride: targetOverride ?? undefined,
+          },
+        });
+      }
+
+      if (subMatch && method === 'DELETE') {
+        const deleted = await sql`
+          DELETE FROM subjects WHERE id = ${subMatch.subjectId} AND user_id = ${userId} RETURNING id
+        `;
+        if (deleted.length === 0) return sendJson(res, 404, { error: 'Subject not found in your account.' });
+        return sendJson(res, 200, { ok: true });
+      }
+
+      // ATTENDANCE MARKING & UNDO
+      if (method === 'POST' && pathname === '/api/me/attendance') {
+        const body = await readJsonBody(req);
+        const subjectId = String(body.subjectId ?? '');
+        const slotId = String(body.slotId ?? '');
+        const date = String(body.date ?? '');
+        const status = String(body.status ?? '');
+
+        if (!subjectId || !slotId || !/^\d{4}-\d{2}-\d{2}$/.test(date) || !VALID_STATUSES.has(status)) {
+          return sendJson(res, 400, { error: 'Valid subjectId, slotId, date, and status are required.' });
+        }
+
+        const subRows = await sql`
+          SELECT id FROM subjects WHERE id = ${subjectId} AND user_id = ${userId}
+        `;
+        if (subRows.length === 0) {
+          return sendJson(res, 403, { error: 'Forbidden: subject does not belong to your account.' });
+        }
+
+        const existingRows = slotId.startsWith('extra-')
+          ? []
+          : await sql`
+              SELECT * FROM attendance_logs WHERE user_id = ${userId} AND date = ${date} AND slot_id = ${slotId}
+            `;
+        const existing = existingRows[0];
+
+        if (existing) {
+          if (existing.status === 'present') {
+            await sql`
+              UPDATE subjects
+              SET present_count = GREATEST(0, present_count - 1),
+                  total_count = GREATEST(0, total_count - 1)
+              WHERE id = ${existing.subject_id} AND user_id = ${userId}
+            `;
+          } else if (existing.status === 'absent') {
+            await sql`
+              UPDATE subjects SET total_count = GREATEST(0, total_count - 1)
+              WHERE id = ${existing.subject_id} AND user_id = ${userId}
+            `;
+          }
+          await sql`DELETE FROM attendance_logs WHERE id = ${existing.id} AND user_id = ${userId}`;
+        }
+
+        if (status === 'present') {
+          await sql`
+            UPDATE subjects SET present_count = present_count + 1, total_count = total_count + 1
+            WHERE id = ${subjectId} AND user_id = ${userId}
+          `;
+        } else if (status === 'absent') {
+          await sql`
+            UPDATE subjects SET total_count = total_count + 1
+            WHERE id = ${subjectId} AND user_id = ${userId}
+          `;
+        }
+
+        const logId = newId('log');
+        await sql`
+          INSERT INTO attendance_logs (id, user_id, subject_id, date, slot_id, status, note, timestamp)
+          VALUES (${logId}, ${userId}, ${subjectId}, ${date}, ${slotId}, ${status}, ${
+          body.note ? String(body.note).slice(0, 120) : null
+        }, ${Date.now()})
+        `;
+
+        return sendJson(res, 200, { ...(await buildDashboardPayload(sql, userId)), logId });
+      }
+
+      const logMatch = matchPath('/api/me/attendance/:logId', pathname);
+      if (logMatch && method === 'DELETE') {
+        const rows = await sql`
+          SELECT * FROM attendance_logs WHERE id = ${logMatch.logId} AND user_id = ${userId}
+        `;
+        const existing = rows[0];
+        if (!existing) return sendJson(res, 404, { error: 'Attendance log not found in your account.' });
+
+        if (existing.status === 'present') {
+          await sql`
+            UPDATE subjects
+            SET present_count = GREATEST(0, present_count - 1),
+                total_count = GREATEST(0, total_count - 1)
+            WHERE id = ${existing.subject_id} AND user_id = ${userId}
+          `;
+        } else if (existing.status === 'absent') {
+          await sql`
+            UPDATE subjects SET total_count = GREATEST(0, total_count - 1)
+            WHERE id = ${existing.subject_id} AND user_id = ${userId}
+          `;
+        }
+        await sql`DELETE FROM attendance_logs WHERE id = ${existing.id} AND user_id = ${userId}`;
+        return sendJson(res, 200, await buildDashboardPayload(sql, userId));
+      }
+
+      // TIMETABLE CRUD
+      if (method === 'PUT' && pathname === '/api/me/timetable/cell') {
+        const body = await readJsonBody(req);
+        const day = String(body.day ?? '');
+        const slotId = String(body.slotId ?? '');
+        const subjectId = body.subjectId ? String(body.subjectId) : null;
+
+        if (!VALID_DAYS.has(day) || !slotId) {
+          return sendJson(res, 400, { error: 'Valid day and slotId are required.' });
+        }
+        const slotRows = await sql`SELECT 1 FROM time_slots WHERE id = ${slotId} AND user_id = ${userId}`;
+        if (slotRows.length === 0) {
+          return sendJson(res, 404, { error: 'Time slot not found in your account.' });
+        }
+
+        await sql`DELETE FROM timetable_entries WHERE user_id = ${userId} AND day = ${day} AND slot_id = ${slotId}`;
+        if (subjectId) {
+          const subRows = await sql`SELECT 1 FROM subjects WHERE id = ${subjectId} AND user_id = ${userId}`;
+          if (subRows.length === 0) {
+            return sendJson(res, 403, { error: 'Forbidden: subject does not belong to your account.' });
+          }
+          await sql`
+            INSERT INTO timetable_entries (id, user_id, day, slot_id, subject_id)
+            VALUES (${newId('tt')}, ${userId}, ${day}, ${slotId}, ${subjectId})
+          `;
+        }
+        return sendJson(res, 200, await buildDashboardPayload(sql, userId));
+      }
+
+      if (method === 'POST' && pathname === '/api/me/timetable/slots') {
+        const body = await readJsonBody(req);
+        const start = String(body.start ?? '').trim();
+        const end = String(body.end ?? '').trim();
+        if (!start || !end) return sendJson(res, 400, { error: 'start and end times are required.' });
+
+        await sql`
+          INSERT INTO time_slots (id, user_id, start_time, end_time, label)
+          VALUES (${newId('slot')}, ${userId}, ${start}, ${end}, ${formatTimeLabel(start)})
+        `;
+        return sendJson(res, 201, await buildDashboardPayload(sql, userId));
+      }
+
+      const slotMatch = matchPath('/api/me/timetable/slots/:slotId', pathname);
+      if (slotMatch && method === 'DELETE') {
+        const deleted = await sql`
+          DELETE FROM time_slots WHERE id = ${slotMatch.slotId} AND user_id = ${userId} RETURNING id
+        `;
+        if (deleted.length === 0) return sendJson(res, 404, { error: 'Time slot not found in your account.' });
+        return sendJson(res, 200, await buildDashboardPayload(sql, userId));
+      }
+
+      if (method === 'POST' && pathname === '/api/me/timetable/bulk') {
+        const body = await readJsonBody(req);
+        const incomingSubjects = Array.isArray(body.subjects) ? body.subjects : [];
+        const incomingSlots = Array.isArray(body.timeSlots) ? body.timeSlots : [];
+        const incomingTT = Array.isArray(body.timetable) ? body.timetable : [];
+
+        const existingSubs = await sql`SELECT id, code FROM subjects WHERE user_id = ${userId}`;
+        const subByClientId = new Map();
+        const subByCode = new Map(existingSubs.map((s) => [s.code.toUpperCase(), s.id]));
+
+        for (const s of incomingSubjects) {
+          const code = String(s.code ?? '').trim().toUpperCase().slice(0, 8);
+          if (!code) continue;
+          let realId = subByCode.get(code);
+          if (!realId) {
+            realId = newId('sub');
+            await sql`
+              INSERT INTO subjects (id, user_id, code, name, type, color, present_count, total_count, target_override)
+              VALUES (
+                ${realId}, ${userId}, ${code}, ${String(s.name ?? code).slice(0, 80)},
+                ${VALID_SUBJECT_TYPES.has(s.type) ? s.type : 'Lecture'},
+                ${VALID_COLORS.has(s.color) ? s.color : 'sky'},
+                ${Math.max(0, Math.floor(Number(s.present) || 0))},
+                ${Math.max(0, Math.floor(Number(s.total) || 0))},
+                NULL
+              )
+            `;
+            subByCode.set(code, realId);
+          }
+          subByClientId.set(s.id, realId);
+        }
+
+        await sql`DELETE FROM timetable_entries WHERE user_id = ${userId}`;
+        await sql`DELETE FROM time_slots WHERE user_id = ${userId}`;
+
+        const slotIdMap = new Map();
+        for (const sl of incomingSlots) {
+          const realSlotId = newId('slot');
+          const start = String(sl.start ?? '09:00');
+          const end = String(sl.end ?? '10:00');
+          await sql`
+            INSERT INTO time_slots (id, user_id, start_time, end_time, label)
+            VALUES (${realSlotId}, ${userId}, ${start}, ${end}, ${sl.label || formatTimeLabel(start)})
+          `;
+          slotIdMap.set(sl.id, realSlotId);
+        }
+
+        for (const entry of incomingTT) {
+          if (!VALID_DAYS.has(entry.day)) continue;
+          const realSlotId = slotIdMap.get(entry.slotId);
+          const realSubId = subByClientId.get(entry.subjectId);
+          if (!realSlotId || !realSubId) continue;
+          await sql`
+            INSERT INTO timetable_entries (id, user_id, day, slot_id, subject_id)
+            VALUES (${newId('tt')}, ${userId}, ${entry.day}, ${realSlotId}, ${realSubId})
+            ON CONFLICT (user_id, day, slot_id) DO UPDATE SET subject_id = EXCLUDED.subject_id
+          `;
+        }
+
+        return sendJson(res, 200, await buildDashboardPayload(sql, userId));
+      }
+
+      if (method === 'POST' && pathname === '/api/me/reset') {
+        await sql`DELETE FROM attendance_logs WHERE user_id = ${userId}`;
+        await sql`DELETE FROM timetable_entries WHERE user_id = ${userId}`;
+        await sql`DELETE FROM subjects WHERE user_id = ${userId}`;
+        await sql`DELETE FROM time_slots WHERE user_id = ${userId}`;
+        await insertDefaultSlotsForUser(sql, userId);
+        return sendJson(res, 200, await buildDashboardPayload(sql, userId));
+      }
+
+      return sendJson(res, 404, { error: 'Endpoint not found.' });
+    }
+
+    return sendJson(res, 404, { error: 'API endpoint not found.' });
+  } catch (err) {
+    if (err && typeof err.message === 'string' && err.message.includes('duplicate key')) {
+      return sendJson(res, 409, { error: 'A record with that value already exists.' });
+    }
+    if (err && err.message === 'Invalid JSON body') {
+      return sendJson(res, 400, { error: 'Invalid JSON request body.' });
+    }
+    console.error('[Vercel API Error]', err);
+    return sendJson(res, 500, { error: 'Internal server error.' });
+  }
+}

@@ -68,7 +68,7 @@ export const Footer: React.FC<FooterProps> = ({
           {/* Account & Resources column */}
           <div className="lg:col-span-4">
             <h4 className="text-[11px] font-extrabold uppercase tracking-wider text-ink">
-              Account &amp; Links
+              Account
             </h4>
             <ul className="mt-3 space-y-2 text-xs font-semibold text-muted">
               <li>
@@ -88,16 +88,6 @@ export const Footer: React.FC<FooterProps> = ({
                 >
                   Share Attendance Summary
                 </button>
-              </li>
-              <li>
-                <a
-                  href="https://github.com/jainluv1524-cpu/dinchariya"
-                  target="_blank"
-                  rel="noreferrer"
-                  className="transition-colors hover:text-ink hover:underline"
-                >
-                  Source Code (GitHub)
-                </a>
               </li>
               <li>
                 <button

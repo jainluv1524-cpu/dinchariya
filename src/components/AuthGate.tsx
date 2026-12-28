@@ -244,10 +244,14 @@ export const AuthGate: React.FC<AuthGateProps> = ({ onAuthenticated }) => {
           <div className="mt-4 flex items-center gap-2 rounded-lg border border-dashed border-ink/25 bg-[#f9f7eb] px-3 py-2 text-[11px] font-semibold text-muted">
             <ShieldCheck className="h-4 w-4 shrink-0 text-mint-deep" />
             <span>
-              Your classes, timetable & attendance stay strictly private to your account.
+              Your classes, timetable &amp; attendance stay strictly private to your account.
             </span>
           </div>
         </div>
+
+        <p className="mt-5 text-center text-[11px] font-semibold text-muted">
+          © {new Date().getFullYear()} DinChariya · All rights reserved · Built by Luv Jain
+        </p>
       </div>
     </div>
   );

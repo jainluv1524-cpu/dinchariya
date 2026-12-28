@@ -263,8 +263,8 @@ export const TodayDashboard: React.FC<TodayDashboardProps> = ({
                   </strong>
                 </p>
 
-                {/* Big 1-tap Haan / Nahi buttons matching the video */}
-                <div className="mt-5 grid grid-cols-12 gap-2.5">
+                {/* Big 1-tap Present / Absent buttons */}
+                <div className="mt-5 grid grid-cols-12 gap-2 sm:gap-2.5">
                   <button
                     type="button"
                     onClick={() =>
@@ -275,9 +275,9 @@ export const TodayDashboard: React.FC<TodayDashboardProps> = ({
                         status: 'present',
                       })
                     }
-                    className="ink-btn col-span-5 flex items-center justify-center gap-2 bg-mint py-3.5 font-hand text-2xl font-bold text-mint-deep hover:bg-[#b5e9c9]"
+                    className="ink-btn col-span-5 flex items-center justify-center gap-1.5 bg-mint px-2 py-3 font-hand text-xl font-bold text-mint-deep hover:bg-[#b5e9c9] sm:gap-2 sm:py-3.5 sm:text-2xl"
                   >
-                    <Check className="h-5 w-5 stroke-[3]" />
+                    <Check className="h-4 w-4 shrink-0 stroke-[3] sm:h-5 sm:w-5" />
                     <span>Present</span>
                   </button>
                   <button
@@ -290,9 +290,9 @@ export const TodayDashboard: React.FC<TodayDashboardProps> = ({
                         status: 'absent',
                       })
                     }
-                    className="ink-btn col-span-5 flex items-center justify-center gap-2 bg-coral py-3.5 font-hand text-2xl font-bold text-coral-deep hover:bg-[#f8beba]"
+                    className="ink-btn col-span-5 flex items-center justify-center gap-1.5 bg-coral px-2 py-3 font-hand text-xl font-bold text-coral-deep hover:bg-[#f8beba] sm:gap-2 sm:py-3.5 sm:text-2xl"
                   >
-                    <X className="h-5 w-5 stroke-[3]" />
+                    <X className="h-4 w-4 shrink-0 stroke-[3] sm:h-5 sm:w-5" />
                     <span>Absent</span>
                   </button>
                   <button
@@ -305,7 +305,7 @@ export const TodayDashboard: React.FC<TodayDashboardProps> = ({
                         status: 'cancelled',
                       })
                     }
-                    className="ink-btn col-span-2 flex flex-col items-center justify-center bg-white px-1 py-2 text-[10px] font-extrabold text-muted hover:bg-highlight/50 hover:text-ink"
+                    className="ink-btn col-span-2 flex flex-col items-center justify-center bg-white px-0.5 py-2 text-[10px] font-extrabold leading-tight text-muted hover:bg-highlight/50 hover:text-ink"
                     title="Class cancelled / holiday"
                   >
                     <span>No</span>
@@ -374,9 +374,9 @@ export const TodayDashboard: React.FC<TodayDashboardProps> = ({
               />
             </div>
 
-            <div className="mt-2 flex items-baseline gap-3">
+            <div className="mt-2 flex flex-wrap items-baseline gap-x-3 gap-y-1">
               <span
-                className={`font-marker text-6xl font-bold leading-none ${
+                className={`font-marker text-5xl font-bold leading-none sm:text-6xl ${
                   overallVerdict.status === 'danger'
                     ? 'text-coral-deep'
                     : overallVerdict.status === 'borderline'
@@ -566,15 +566,15 @@ export const TodayDashboard: React.FC<TodayDashboardProps> = ({
                             : 'bg-white'
                     }`}
                   >
-                    <div className="flex items-center gap-3">
-                      <div className="w-[70px] shrink-0 text-center">
-                        <p className="text-xs font-extrabold text-ink">{slot.label}</p>
+                    <div className="flex min-w-0 items-center gap-2.5 sm:gap-3">
+                      <div className="w-[64px] shrink-0 text-center sm:w-[70px]">
+                        <p className="text-[11px] font-extrabold text-ink sm:text-xs">{slot.label}</p>
                         <p className="text-[10px] font-semibold text-muted">
                           {formatTime12h(slot.end)}
                         </p>
                       </div>
-                      <div className={`h-9 w-1.5 rounded-full border border-ink/30 ${c.bg}`} />
-                      <div>
+                      <div className={`h-9 w-1.5 shrink-0 rounded-full border border-ink/30 ${c.bg}`} />
+                      <div className="min-w-0">
                         <div className="flex items-center gap-2">
                           <span className="font-hand text-lg font-bold leading-none text-ink">
                             {subject.code}
@@ -697,56 +697,56 @@ export const TodayDashboard: React.FC<TodayDashboardProps> = ({
             <div className="mt-4 space-y-3 rounded-xl border-2 border-ink/20 bg-[repeating-linear-gradient(to_bottom,#fffef9_0px,#fffef9_31px,#d9dfd3_32px)] p-4 font-hand text-xl text-ink">
               <div className="flex items-center justify-between">
                 <span>present:</span>
-                <div className="flex items-center gap-2">
-                  <button
-                    type="button"
-                    onClick={() => setCalcPresent((v) => Math.max(0, v - 1))}
-                    className="rounded border border-ink bg-white p-0.5 hover:bg-highlight"
-                    aria-label="Decrease present"
-                  >
-                    <Minus className="h-3.5 w-3.5" />
-                  </button>
-                  <span className="min-w-[32px] text-center font-bold">{calcPresent}</span>
-                  <button
-                    type="button"
-                    onClick={() => {
-                      const next = calcPresent + 1;
-                      setCalcPresent(next);
-                      if (next > calcTotal) setCalcTotal(next);
-                    }}
-                    className="rounded border border-ink bg-white p-0.5 hover:bg-highlight"
-                    aria-label="Increase present"
-                  >
-                    <Plus className="h-3.5 w-3.5" />
-                  </button>
-                </div>
+                  <div className="flex items-center gap-2">
+                    <button
+                      type="button"
+                      onClick={() => setCalcPresent((v) => Math.max(0, v - 1))}
+                      className="flex h-7 w-7 items-center justify-center rounded border border-ink bg-white hover:bg-highlight"
+                      aria-label="Decrease present"
+                    >
+                      <Minus className="h-3.5 w-3.5" />
+                    </button>
+                    <span className="min-w-[32px] text-center font-bold">{calcPresent}</span>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        const next = calcPresent + 1;
+                        setCalcPresent(next);
+                        if (next > calcTotal) setCalcTotal(next);
+                      }}
+                      className="flex h-7 w-7 items-center justify-center rounded border border-ink bg-white hover:bg-highlight"
+                      aria-label="Increase present"
+                    >
+                      <Plus className="h-3.5 w-3.5" />
+                    </button>
+                  </div>
               </div>
 
               <div className="flex items-center justify-between">
                 <span>total:</span>
-                <div className="flex items-center gap-2">
-                  <button
-                    type="button"
-                    onClick={() => {
-                      const next = Math.max(1, calcTotal - 1);
-                      setCalcTotal(next);
-                      if (calcPresent > next) setCalcPresent(next);
-                    }}
-                    className="rounded border border-ink bg-white p-0.5 hover:bg-highlight"
-                    aria-label="Decrease total"
-                  >
-                    <Minus className="h-3.5 w-3.5" />
-                  </button>
-                  <span className="min-w-[32px] text-center font-bold">{calcTotal}</span>
-                  <button
-                    type="button"
-                    onClick={() => setCalcTotal((v) => v + 1)}
-                    className="rounded border border-ink bg-white p-0.5 hover:bg-highlight"
-                    aria-label="Increase total"
-                  >
-                    <Plus className="h-3.5 w-3.5" />
-                  </button>
-                </div>
+                  <div className="flex items-center gap-2">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        const next = Math.max(0, calcTotal - 1);
+                        setCalcTotal(next);
+                        if (calcPresent > next) setCalcPresent(next);
+                      }}
+                      className="flex h-7 w-7 items-center justify-center rounded border border-ink bg-white hover:bg-highlight"
+                      aria-label="Decrease total"
+                    >
+                      <Minus className="h-3.5 w-3.5" />
+                    </button>
+                    <span className="min-w-[32px] text-center font-bold">{calcTotal}</span>
+                    <button
+                      type="button"
+                      onClick={() => setCalcTotal((v) => v + 1)}
+                      className="flex h-7 w-7 items-center justify-center rounded border border-ink bg-white hover:bg-highlight"
+                      aria-label="Increase total"
+                    >
+                      <Plus className="h-3.5 w-3.5" />
+                    </button>
+                  </div>
               </div>
 
               <div className="border-t-2 border-sky-deep pt-2">

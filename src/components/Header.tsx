@@ -39,11 +39,11 @@ export const Header: React.FC<HeaderProps> = ({
     <>
       {/* Top sticky header */}
       <header className="sticky top-0 z-30 border-b-2 border-ink bg-[#f3f2ea]/95 backdrop-blur-sm">
-        <div className="mx-auto flex max-w-5xl items-center justify-between gap-3 px-4 py-2.5 sm:px-6">
+        <div className="mx-auto flex max-w-5xl items-center justify-between gap-2 px-3.5 py-2.5 sm:gap-3 sm:px-6">
           <button
             type="button"
             onClick={() => onSelectTab('today')}
-            className="text-left focus:outline-none"
+            className="min-w-0 text-left focus:outline-none"
           >
             <BrandLogo />
           </button>
@@ -79,11 +79,11 @@ export const Header: React.FC<HeaderProps> = ({
           </nav>
 
           {/* Right action buttons */}
-          <div className="flex items-center gap-2">
+          <div className="flex shrink-0 items-center gap-1.5 sm:gap-2">
             <button
               type="button"
               onClick={onOpenShare}
-              className="ink-btn flex items-center gap-1.5 bg-note px-2.5 py-1.5 text-xs font-bold text-ink hover:bg-highlight sm:px-3 sm:text-sm"
+              className="ink-btn flex h-9 items-center gap-1.5 bg-note px-2.5 text-xs font-bold text-ink hover:bg-highlight sm:px-3 sm:text-sm"
               title="Share attendance card"
             >
               <Share2 className="h-4 w-4" />
@@ -126,7 +126,7 @@ export const Header: React.FC<HeaderProps> = ({
                 key={id}
                 type="button"
                 onClick={() => onSelectTab(id)}
-                className={`relative flex flex-col items-center justify-center gap-0.5 rounded-xl border-2 px-1 py-1.5 text-[11px] font-bold transition-all ${
+                className={`relative flex min-h-[48px] flex-col items-center justify-center gap-1 rounded-xl border-2 px-1 py-1.5 text-[11px] font-bold transition-colors ${
                   active
                     ? 'border-ink bg-highlight text-ink shadow-ink-sm'
                     : 'border-transparent text-muted'

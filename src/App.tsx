@@ -21,6 +21,7 @@ import { TripSimulatorView } from './components/TripSimulatorView';
 import { SettingsModal } from './components/SettingsModal';
 import { ShareCardModal } from './components/ShareCardModal';
 import { AuthGate } from './components/AuthGate';
+import { Footer } from './components/Footer';
 
 const EMPTY_STATE: AppState = {
   subjects: [],
@@ -474,7 +475,7 @@ export function App() {
   }
 
   return (
-    <div className="register-margin min-h-screen pb-24 md:pb-12">
+    <div className="register-margin flex min-h-screen flex-col overflow-x-clip pb-[68px] md:pb-0">
       <Header
         activeTab={activeTab}
         onSelectTab={setActiveTab}
@@ -484,7 +485,7 @@ export function App() {
         dangerCount={dangerCount}
       />
 
-      <main className="relative z-10 mx-auto max-w-5xl px-4 pt-6 sm:px-6 sm:pt-8">
+      <main className="relative z-10 mx-auto w-full max-w-5xl flex-1 px-3.5 pt-5 sm:px-6 sm:pt-8">
         {activeTab === 'today' && (
           <TodayDashboard
             subjects={state.subjects}
@@ -540,15 +541,15 @@ export function App() {
             onToggleSaturday={setIncludeSaturday}
           />
         )}
-
-        <footer className="mt-10 border-t-2 border-dashed border-ink/15 pt-4 text-center">
-          <p className="font-hand text-sm text-muted">
-            <span className="font-deva font-bold text-ink">दिन</span>Chariya ·{' '}
-            {authUser.fullName} ({authUser.rollNumber} · {authUser.className}) · Private
-            student register
-          </p>
-        </footer>
       </main>
+
+      <Footer
+        onSelectTab={setActiveTab}
+        onOpenSettings={() => setSettingsOpen(true)}
+        onOpenShare={() => setShareOpen(true)}
+        onLogout={handleLogout}
+        studentName={authUser.fullName}
+      />
 
       <SettingsModal
         open={settingsOpen}

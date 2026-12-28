@@ -162,6 +162,7 @@ export const SubjectsView: React.FC<SubjectsViewProps> = ({
             <TargetCriteriaButton
               targetPercent={targetPercent}
               onChangeTarget={onChangeTarget}
+              align="left"
             />
             <button
               type="button"
@@ -176,29 +177,29 @@ export const SubjectsView: React.FC<SubjectsViewProps> = ({
       </div>
 
       {/* Summary pills */}
-      <div className="grid grid-cols-3 gap-3">
-        <div className="ink-card bg-mint-soft p-3 text-center sm:p-4">
-          <p className="font-marker text-3xl font-bold text-mint-deep sm:text-4xl">
+      <div className="grid grid-cols-3 items-stretch gap-2 sm:gap-3">
+        <div className="ink-card flex flex-col justify-center bg-mint-soft p-2.5 text-center sm:p-4">
+          <p className="font-marker text-3xl font-bold leading-none text-mint-deep sm:text-4xl">
             {summary.safe}
           </p>
-          <p className="text-[11px] font-bold uppercase tracking-wide text-muted">
-            Safe Subjects
+          <p className="mt-1 text-[10px] font-bold uppercase tracking-wide text-muted sm:text-[11px]">
+            Safe
           </p>
         </div>
-        <div className="ink-card bg-coral-soft p-3 text-center sm:p-4">
-          <p className="font-marker text-3xl font-bold text-coral-deep sm:text-4xl">
+        <div className="ink-card flex flex-col justify-center bg-coral-soft p-2.5 text-center sm:p-4">
+          <p className="font-marker text-3xl font-bold leading-none text-coral-deep sm:text-4xl">
             {summary.danger}
           </p>
-          <p className="text-[11px] font-bold uppercase tracking-wide text-muted">
+          <p className="mt-1 text-[10px] font-bold uppercase tracking-wide text-muted sm:text-[11px]">
             Below Target
           </p>
         </div>
-        <div className="ink-card bg-[#fdf8d7] p-3 text-center sm:p-4">
-          <p className="font-marker text-3xl font-bold text-ink sm:text-4xl">
+        <div className="ink-card flex flex-col justify-center bg-[#fdf8d7] p-2.5 text-center sm:p-4">
+          <p className="font-marker text-3xl font-bold leading-none text-ink sm:text-4xl">
             {summary.totalBunkBuffer}
           </p>
-          <p className="text-[11px] font-bold uppercase tracking-wide text-muted">
-            Total Bunks Left
+          <p className="mt-1 text-[10px] font-bold uppercase tracking-wide text-muted sm:text-[11px]">
+            Skips Left
           </p>
         </div>
       </div>

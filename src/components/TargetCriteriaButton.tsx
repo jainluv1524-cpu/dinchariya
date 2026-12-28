@@ -5,6 +5,7 @@ interface TargetCriteriaButtonProps {
   targetPercent: number;
   onChangeTarget: (next: number) => void;
   compact?: boolean;
+  align?: 'left' | 'right';
 }
 
 const PRESETS = [60, 65, 70, 75, 80, 85, 90];
@@ -13,6 +14,7 @@ export const TargetCriteriaButton: React.FC<TargetCriteriaButtonProps> = ({
   targetPercent,
   onChangeTarget,
   compact = false,
+  align = 'right',
 }) => {
   const [open, setOpen] = useState(false);
   const [draft, setDraft] = useState(String(targetPercent));
@@ -55,7 +57,11 @@ export const TargetCriteriaButton: React.FC<TargetCriteriaButtonProps> = ({
       </button>
 
       {open && (
-        <div className="animate-pop ink-card absolute right-0 top-full z-40 mt-2 w-60 p-3.5 text-left">
+        <div
+          className={`animate-pop ink-card absolute top-full z-40 mt-2 w-60 max-w-[calc(100vw-2rem)] p-3.5 text-left ${
+            align === 'left' ? 'left-0 sm:left-auto sm:right-0' : 'right-0'
+          }`}
+        >
           <p className="text-[11px] font-extrabold uppercase tracking-wider text-muted">
             Attendance Requirement
           </p>

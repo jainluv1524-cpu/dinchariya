@@ -175,6 +175,7 @@ export const TripSimulatorView: React.FC<TripSimulatorViewProps> = ({
           <TargetCriteriaButton
             targetPercent={targetPercent}
             onChangeTarget={onChangeTarget}
+            align="left"
           />
           {[
             { label: '2 days', days: 2 },
@@ -270,13 +271,13 @@ export const TripSimulatorView: React.FC<TripSimulatorViewProps> = ({
             <p className="text-xs font-bold uppercase tracking-wider text-muted">
               Projected impact ({tripDaysCount} {tripDaysCount === 1 ? 'day' : 'days'})
             </p>
-            <div className="mt-1 flex flex-wrap items-baseline gap-3">
-              <span className="font-marker text-4xl font-bold text-muted sm:text-5xl">
+            <div className="mt-1 flex flex-wrap items-baseline gap-x-2.5 gap-y-1 sm:gap-3">
+              <span className="font-marker text-3xl font-bold text-muted sm:text-5xl">
                 {formatPct(sim.startPct)}
               </span>
-              <span className="font-hand text-2xl font-bold text-ink">→</span>
+              <span className="font-hand text-xl font-bold text-ink sm:text-2xl">→</span>
               <span
-                className={`font-marker text-6xl font-bold leading-none sm:text-7xl ${
+                className={`font-marker text-5xl font-bold leading-none sm:text-7xl ${
                   dropsBelowTarget ? 'text-coral-deep' : 'text-mint-deep'
                 }`}
               >

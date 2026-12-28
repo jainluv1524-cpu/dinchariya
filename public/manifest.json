@@ -1,0 +1,17 @@
+{
+  "name": "DinChariya — Attendance Register",
+  "short_name": "DinChariya",
+  "description": "Personal student attendance register, day-wise timetable manager, and threshold simulator.",
+  "start_url": "/",
+  "display": "standalone",
+  "background_color": "#f3f2ea",
+  "theme_color": "#f3f2ea",
+  "icons": [
+    {
+      "src": "/icon.svg",
+      "sizes": "any",
+      "type": "image/svg+xml",
+      "purpose": "any maskable"
+    }
+  ]
+}

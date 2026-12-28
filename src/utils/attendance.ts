@@ -223,6 +223,7 @@ export interface TripDayBreakdown {
   projectedTotal: number;
   projectedPct: number;
   isExcluded: boolean;
+  holidayLabel?: string;
 }
 
 export function simulateTrip(params: {
@@ -232,6 +233,7 @@ export function simulateTrip(params: {
   timetable: TimetableEntry[];
   includeSaturday: boolean;
   excludedDates: Set<string>;
+  holidayDates?: Map<string, string>;
   subjectFilterId: string | 'ALL';
   defaultTargetPercent?: number;
 }): {
@@ -259,6 +261,7 @@ export function simulateTrip(params: {
     timetable,
     includeSaturday,
     excludedDates,
+    holidayDates,
     subjectFilterId,
     defaultTargetPercent = 75,
   } = params;
@@ -284,7 +287,8 @@ export function simulateTrip(params: {
     const dow = getDayOfWeekFromISO(cursor);
     const isSunday = dow === null;
     const isSatExcluded = dow === 'Sat' && !includeSaturday;
-    const isUserExcluded = excludedDates.has(cursor);
+    const holidayLabel = holidayDates?.get(cursor);
+    const isUserExcluded = excludedDates.has(cursor) || Boolean(holidayLabel);
 
     const dayEntries =
       isSunday || isSatExcluded
@@ -314,6 +318,7 @@ export function simulateTrip(params: {
       projectedTotal: runningTotal,
       projectedPct: calcPercentage(startTotals.present, runningTotal),
       isExcluded: isUserExcluded || isSunday || isSatExcluded,
+      holidayLabel,
     });
 
     cursor = addDaysISO(cursor, 1);

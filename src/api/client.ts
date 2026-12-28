@@ -181,6 +181,40 @@ export const api = {
       body: JSON.stringify(data),
     }),
 
+  // Holidays CRUD
+  addHoliday: (date: string, label: string) =>
+    request<StudentDashboardResponse>('/api/me/holidays', {
+      method: 'POST',
+      body: JSON.stringify({ date, label }),
+    }),
+  deleteHoliday: (holidayId: string) =>
+    request<StudentDashboardResponse>(
+      `/api/me/holidays/${encodeURIComponent(holidayId)}`,
+      { method: 'DELETE' }
+    ),
+
+  // Security: change password & delete account
+  changePassword: (currentPassword: string, newPassword: string) =>
+    request<{ ok: boolean }>('/api/me/change-password', {
+      method: 'POST',
+      body: JSON.stringify({ currentPassword, newPassword }),
+    }),
+  deleteAccount: (password: string) =>
+    request<{ ok: boolean }>('/api/me/account', {
+      method: 'DELETE',
+      body: JSON.stringify({ password }),
+    }),
+
+  // Optional server-side OCR
+  scanTimetableServer: (base64: string, mimeType: string) =>
+    request<{
+      slots: { start: string; end: string }[];
+      schedule: Record<string, (string | null)[]>;
+    }>('/api/me/scan-timetable', {
+      method: 'POST',
+      body: JSON.stringify({ base64, mimeType }),
+    }),
+
   // Clear personal register
   resetAccount: () =>
     request<StudentDashboardResponse>('/api/me/reset', {

@@ -18,6 +18,7 @@ import {
   AttendanceStatus,
   AuthUser,
   DayOfWeek,
+  Holiday,
   Subject,
   TabId,
   TimeSlot,
@@ -37,12 +38,14 @@ import {
   getTodayISO,
 } from '../utils/attendance';
 import { TargetCriteriaButton } from './TargetCriteriaButton';
+import { AttendanceCalendar } from './AttendanceCalendar';
 
 interface TodayDashboardProps {
   subjects: Subject[];
   timeSlots: TimeSlot[];
   timetable: TimetableEntry[];
   logs: AttendanceLog[];
+  holidays?: Holiday[];
   targetPercent: number;
   studentName: string;
   user?: AuthUser | null;
@@ -63,6 +66,7 @@ export const TodayDashboard: React.FC<TodayDashboardProps> = ({
   timeSlots,
   timetable,
   logs,
+  holidays = [],
   targetPercent,
   studentName,
   user,
@@ -73,6 +77,7 @@ export const TodayDashboard: React.FC<TodayDashboardProps> = ({
   onOpenShare,
 }) => {
   const todayISO = getTodayISO();
+  const [viewMode, setViewMode] = useState<'today' | 'calendar'>('today');
   const [selectedDay, setSelectedDay] = useState<DayOfWeek>(() => getCurrentDayOrMon());
   const [extraModalOpen, setExtraModalOpen] = useState(false);
   const [extraSubjectId, setExtraSubjectId] = useState<string>(subjects[0]?.id ?? '');
@@ -197,15 +202,50 @@ export const TodayDashboard: React.FC<TodayDashboardProps> = ({
           </h1>
         </div>
 
-        <button
-          type="button"
-          onClick={() => onNavigate('trip')}
-          className="ink-btn inline-flex items-center gap-2 self-start bg-note px-3.5 py-2 text-xs font-extrabold text-ink hover:bg-highlight sm:self-auto"
-        >
-          <span>Trip Simulator</span>
-          <ArrowRight className="h-3.5 w-3.5" />
-        </button>
+        <div className="flex flex-wrap items-center gap-2 self-start sm:self-auto">
+          <div className="inline-flex rounded-xl border-2 border-ink bg-note p-0.5 shadow-ink-sm">
+            <button
+              type="button"
+              onClick={() => setViewMode('today')}
+              className={`rounded-lg px-3 py-1 text-xs font-extrabold transition-colors ${
+                viewMode === 'today' ? 'bg-highlight text-ink' : 'text-muted hover:text-ink'
+              }`}
+            >
+              Today
+            </button>
+            <button
+              type="button"
+              onClick={() => setViewMode('calendar')}
+              className={`rounded-lg px-3 py-1 text-xs font-extrabold transition-colors ${
+                viewMode === 'calendar' ? 'bg-highlight text-ink' : 'text-muted hover:text-ink'
+              }`}
+            >
+              Calendar
+            </button>
+          </div>
+
+          <button
+            type="button"
+            onClick={() => onNavigate('trip')}
+            className="ink-btn inline-flex items-center gap-2 bg-note px-3.5 py-2 text-xs font-extrabold text-ink hover:bg-highlight"
+          >
+            <span>Trip Simulator</span>
+            <ArrowRight className="h-3.5 w-3.5" />
+          </button>
+        </div>
       </div>
+
+      {viewMode === 'calendar' ? (
+        <AttendanceCalendar
+          subjects={subjects}
+          timetable={timetable}
+          logs={logs}
+          holidays={holidays}
+          onMarkClass={onMarkClass}
+          onUndoLog={onUndoLog}
+        />
+      ) : (
+      <>
 
       {/* Main grid: Hero Overall + "Did You Attend?" prompt */}
       <div className="grid items-stretch gap-5 lg:grid-cols-12">
@@ -870,6 +910,8 @@ export const TodayDashboard: React.FC<TodayDashboardProps> = ({
           )}
         </section>
       </div>
+      </>
+      )}
 
       {/* Extra Class Modal */}
       {extraModalOpen && (

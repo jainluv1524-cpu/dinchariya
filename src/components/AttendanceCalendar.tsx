@@ -1,0 +1,384 @@
+import React, { useMemo, useState } from 'react';
+import { ChevronLeft, ChevronRight, RotateCcw, CalendarCheck2 } from 'lucide-react';
+import {
+  AttendanceLog,
+  AttendanceStatus,
+  Holiday,
+  Subject,
+  TimetableEntry,
+} from '../types';
+import {
+  COLOR_STYLES,
+  formatDateWithDay,
+  formatTime12h,
+  getDayOfWeekFromISO,
+  getTodayISO,
+} from '../utils/attendance';
+
+interface AttendanceCalendarProps {
+  subjects: Subject[];
+  timetable: TimetableEntry[];
+  logs: AttendanceLog[];
+  holidays: Holiday[];
+  onMarkClass: (params: {
+    subjectId: string;
+    slotId: string;
+    date: string;
+    status: AttendanceStatus;
+  }) => void;
+  onUndoLog: (logId: string) => void;
+}
+
+const WEEKDAYS = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
+
+function toISO(y: number, mZero: number, d: number): string {
+  return `${y}-${String(mZero + 1).padStart(2, '0')}-${String(d).padStart(2, '0')}`;
+}
+
+export const AttendanceCalendar: React.FC<AttendanceCalendarProps> = ({
+  subjects,
+  timetable,
+  logs,
+  holidays,
+  onMarkClass,
+  onUndoLog,
+}) => {
+  const todayISO = getTodayISO();
+  const [ty, tm] = todayISO.split('-').map(Number);
+  const [year, setYear] = useState(ty);
+  const [month, setMonth] = useState(tm - 1); // 0-indexed
+  const [selectedDate, setSelectedDate] = useState(todayISO);
+
+  const subjectMap = useMemo(
+    () => new Map(subjects.map((s) => [s.id, s])),
+    [subjects]
+  );
+
+  const holidayMap = useMemo(
+    () => new Map(holidays.map((h) => [h.date, h.label])),
+    [holidays]
+  );
+
+  const logsByDate = useMemo(() => {
+    const map = new Map<string, AttendanceLog[]>();
+    for (const l of logs) {
+      const arr = map.get(l.date) ?? [];
+      arr.push(l);
+      map.set(l.date, arr);
+    }
+    return map;
+  }, [logs]);
+
+  const monthLabel = new Date(year, month, 1).toLocaleDateString('en-IN', {
+    month: 'long',
+    year: 'numeric',
+  });
+
+  const firstDayOfWeek = new Date(year, month, 1).getDay();
+  const daysInMonth = new Date(year, month + 1, 0).getDate();
+
+  const shiftMonth = (delta: number) => {
+    const dt = new Date(year, month + delta, 1);
+    setYear(dt.getFullYear());
+    setMonth(dt.getMonth());
+  };
+
+  // Classes scheduled on selectedDate
+  const selectedDow = getDayOfWeekFromISO(selectedDate);
+  const selectedHoliday = holidayMap.get(selectedDate);
+  const selectedLogs = logsByDate.get(selectedDate) ?? [];
+  const logBySlot = useMemo(() => {
+    const map = new Map<string, AttendanceLog>();
+    selectedLogs.forEach((l) => map.set(l.slotId, l));
+    return map;
+  }, [selectedLogs]);
+
+  const scheduledEntries = useMemo(() => {
+    if (!selectedDow) return [];
+    return timetable
+      .filter((e) => e.day === selectedDow)
+      .sort((a, b) => (a.start ?? '09:00').localeCompare(b.start ?? '09:00'));
+  }, [timetable, selectedDow]);
+
+  const extraLogs = useMemo(
+    () => selectedLogs.filter((l) => !scheduledEntries.some((e) => e.slotId === l.slotId)),
+    [selectedLogs, scheduledEntries]
+  );
+
+  return (
+    <div className="grid items-start gap-5 lg:grid-cols-12">
+      {/* Monthly Grid */}
+      <section className="ink-card p-4 sm:p-5 lg:col-span-7">
+        <div className="flex items-center justify-between gap-2">
+          <h3 className="font-hand text-2xl font-bold text-ink">{monthLabel}</h3>
+          <div className="flex items-center gap-1.5">
+            <button
+              type="button"
+              onClick={() => shiftMonth(-1)}
+              className="ink-btn flex h-8 w-8 items-center justify-center bg-white"
+              aria-label="Previous month"
+            >
+              <ChevronLeft className="h-4 w-4" />
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                setYear(ty);
+                setMonth(tm - 1);
+                setSelectedDate(todayISO);
+              }}
+              className="ink-btn bg-highlight px-2.5 py-1 text-xs font-extrabold"
+            >
+              Today
+            </button>
+            <button
+              type="button"
+              onClick={() => shiftMonth(1)}
+              className="ink-btn flex h-8 w-8 items-center justify-center bg-white"
+              aria-label="Next month"
+            >
+              <ChevronRight className="h-4 w-4" />
+            </button>
+          </div>
+        </div>
+
+        <div className="mt-4 grid grid-cols-7 gap-1 text-center text-[10px] font-extrabold uppercase tracking-wider text-muted">
+          {WEEKDAYS.map((w) => (
+            <div key={w} className="py-1">
+              {w}
+            </div>
+          ))}
+        </div>
+
+        <div className="grid grid-cols-7 gap-1.5">
+          {Array.from({ length: firstDayOfWeek }, (_, i) => (
+            <div key={`pad-${i}`} className="h-12 sm:h-14" />
+          ))}
+
+          {Array.from({ length: daysInMonth }, (_, i) => {
+            const dayNum = i + 1;
+            const iso = toISO(year, month, dayNum);
+            const dayLogs = logsByDate.get(iso) ?? [];
+            const isSelected = iso === selectedDate;
+            const isToday = iso === todayISO;
+            const isHoliday = holidayMap.has(iso);
+
+            const hasP = dayLogs.some((l) => l.status === 'present');
+            const hasA = dayLogs.some((l) => l.status === 'absent');
+            const hasC = dayLogs.some((l) => l.status === 'cancelled');
+
+            return (
+              <button
+                key={iso}
+                type="button"
+                onClick={() => setSelectedDate(iso)}
+                className={`flex h-12 flex-col items-center justify-between rounded-lg border-2 p-1 text-xs font-bold transition-colors sm:h-14 sm:p-1.5 ${
+                  isSelected
+                    ? 'border-ink bg-highlight text-ink shadow-[1.5px_1.5px_0_#1d1f21]'
+                    : isHoliday
+                      ? 'border-amber-500/70 bg-[#fdf8d7] text-ink'
+                      : isToday
+                        ? 'border-ink bg-sky/40 text-ink'
+                        : 'border-ink/15 bg-white text-ink hover:border-ink/60'
+                }`}
+              >
+                <span className="leading-none">{dayNum}</span>
+                <div className="flex items-center gap-0.5">
+                  {hasP && <span className="h-2 w-2 rounded-full bg-[#1f9d55]" title="Present" />}
+                  {hasA && <span className="h-2 w-2 rounded-full bg-[#cf2f25]" title="Absent" />}
+                  {hasC && <span className="h-2 w-2 rounded-full bg-muted" title="Cancelled" />}
+                  {isHoliday && !hasP && !hasA && (
+                    <span className="text-[9px] font-extrabold text-amber-700">H</span>
+                  )}
+                </div>
+              </button>
+            );
+          })}
+        </div>
+
+        <div className="mt-4 flex flex-wrap items-center gap-3 border-t border-dashed border-ink/20 pt-3 text-[11px] font-semibold text-muted">
+          <span className="inline-flex items-center gap-1">
+            <span className="h-2.5 w-2.5 rounded-full bg-[#1f9d55]" /> Present
+          </span>
+          <span className="inline-flex items-center gap-1">
+            <span className="h-2.5 w-2.5 rounded-full bg-[#cf2f25]" /> Absent
+          </span>
+          <span className="inline-flex items-center gap-1">
+            <span className="h-2.5 w-2.5 rounded-full bg-muted" /> Cancelled
+          </span>
+          <span className="inline-flex items-center gap-1">
+            <span className="inline-block h-2.5 w-2.5 rounded border border-amber-500 bg-[#fdf8d7]" /> Holiday
+          </span>
+        </div>
+      </section>
+
+      {/* Selected Day Panel */}
+      <section className="ink-card p-4 sm:p-5 lg:col-span-5">
+        <div className="flex items-center gap-2">
+          <CalendarCheck2 className="h-4 w-4 text-ink" />
+          <h3 className="font-hand text-2xl font-bold text-ink">
+            {formatDateWithDay(selectedDate)}
+          </h3>
+        </div>
+
+        {selectedHoliday && (
+          <div className="mt-3 rounded-lg border-2 border-amber-500/70 bg-[#fdf8d7] px-3 py-2 text-xs font-bold text-amber-800">
+            Holiday: {selectedHoliday}
+          </div>
+        )}
+
+        <div className="mt-4 space-y-2.5">
+          {scheduledEntries.length === 0 && extraLogs.length === 0 ? (
+            <div className="rounded-xl border-2 border-dashed border-ink/20 bg-[#faf9f2] px-4 py-8 text-center text-xs font-semibold text-muted">
+              No scheduled classes or records on this date.
+            </div>
+          ) : (
+            <>
+              {scheduledEntries.map((entry) => {
+                const sub = subjectMap.get(entry.subjectId);
+                if (!sub) return null;
+                const log = logBySlot.get(entry.slotId);
+                const c = COLOR_STYLES[sub.color];
+                return (
+                  <div
+                    key={entry.id}
+                    className={`flex flex-wrap items-center justify-between gap-2 rounded-xl border-2 border-ink p-3 ${
+                      log?.status === 'present'
+                        ? 'bg-mint-soft'
+                        : log?.status === 'absent'
+                          ? 'bg-coral-soft'
+                          : log?.status === 'cancelled'
+                            ? 'bg-black/5 opacity-80'
+                            : 'bg-white'
+                    }`}
+                  >
+                    <div className="min-w-0">
+                      <div className="flex items-center gap-2">
+                        <span
+                          className={`rounded border border-ink/40 px-1.5 py-0.5 font-hand text-sm font-bold leading-none ${c.bg} ${c.text}`}
+                        >
+                          {sub.code}
+                        </span>
+                        {entry.start && (
+                          <span className="text-[10px] font-bold text-muted">
+                            {formatTime12h(entry.start)}
+                          </span>
+                        )}
+                      </div>
+                      <p className="mt-0.5 truncate text-[11px] font-semibold text-muted">
+                        {sub.name}
+                      </p>
+                    </div>
+
+                    <div className="flex items-center gap-1">
+                      <button
+                        type="button"
+                        onClick={() =>
+                          onMarkClass({
+                            subjectId: sub.id,
+                            slotId: entry.slotId,
+                            date: selectedDate,
+                            status: 'present',
+                          })
+                        }
+                        className={`rounded-md border-2 border-ink px-2 py-1 text-[11px] font-extrabold ${
+                          log?.status === 'present'
+                            ? 'bg-[#1f9d55] text-white'
+                            : 'bg-mint/60 text-mint-deep'
+                        }`}
+                      >
+                        P
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() =>
+                          onMarkClass({
+                            subjectId: sub.id,
+                            slotId: entry.slotId,
+                            date: selectedDate,
+                            status: 'absent',
+                          })
+                        }
+                        className={`rounded-md border-2 border-ink px-2 py-1 text-[11px] font-extrabold ${
+                          log?.status === 'absent'
+                            ? 'bg-[#cf2f25] text-white'
+                            : 'bg-coral/60 text-coral-deep'
+                        }`}
+                      >
+                        A
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() =>
+                          onMarkClass({
+                            subjectId: sub.id,
+                            slotId: entry.slotId,
+                            date: selectedDate,
+                            status: 'cancelled',
+                          })
+                        }
+                        className={`rounded-md border-2 border-ink px-1.5 py-1 text-[11px] font-bold ${
+                          log?.status === 'cancelled'
+                            ? 'bg-ink text-white'
+                            : 'bg-white text-muted'
+                        }`}
+                      >
+                        Off
+                      </button>
+                      {log && (
+                        <button
+                          type="button"
+                          onClick={() => onUndoLog(log.id)}
+                          className="rounded p-1 text-muted hover:text-ink"
+                          title="Undo"
+                          aria-label="Undo mark"
+                        >
+                          <RotateCcw className="h-3.5 w-3.5" />
+                        </button>
+                      )}
+                    </div>
+                  </div>
+                );
+              })}
+
+              {extraLogs.map((log) => {
+                const sub = subjectMap.get(log.subjectId);
+                return (
+                  <div
+                    key={log.id}
+                    className="flex items-center justify-between gap-2 rounded-lg border border-ink/25 bg-white px-3 py-2 text-xs"
+                  >
+                    <span className="font-bold text-ink">
+                      {sub?.code ?? 'Class'} <span className="font-normal text-muted">(extra)</span>
+                    </span>
+                    <div className="flex items-center gap-2">
+                      <span
+                        className={`rounded px-1.5 py-0.5 text-[10px] font-extrabold uppercase ${
+                          log.status === 'present'
+                            ? 'bg-mint text-mint-deep'
+                            : log.status === 'absent'
+                              ? 'bg-coral text-coral-deep'
+                              : 'bg-black/10 text-muted'
+                        }`}
+                      >
+                        {log.status}
+                      </span>
+                      <button
+                        type="button"
+                        onClick={() => onUndoLog(log.id)}
+                        className="text-muted hover:text-coral-deep"
+                        aria-label="Undo extra mark"
+                      >
+                        <RotateCcw className="h-3 w-3" />
+                      </button>
+                    </div>
+                  </div>
+                );
+              })}
+            </>
+          )}
+        </div>
+      </section>
+    </div>
+  );
+};

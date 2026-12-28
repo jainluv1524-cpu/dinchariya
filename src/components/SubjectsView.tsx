@@ -60,6 +60,7 @@ export const SubjectsView: React.FC<SubjectsViewProps> = ({
   const [present, setPresent] = useState(0);
   const [total, setTotal] = useState(0);
   const [customTarget, setCustomTarget] = useState('');
+  const [formError, setFormError] = useState<string | null>(null);
 
   const summary = useMemo(() => {
     let safe = 0;
@@ -86,6 +87,7 @@ export const SubjectsView: React.FC<SubjectsViewProps> = ({
     setPresent(0);
     setTotal(0);
     setCustomTarget('');
+    setFormError(null);
     setModalOpen(true);
   };
 
@@ -98,12 +100,29 @@ export const SubjectsView: React.FC<SubjectsViewProps> = ({
     setPresent(s.present);
     setTotal(s.total);
     setCustomTarget(s.targetOverride ? String(s.targetOverride) : '');
+    setFormError(null);
     setModalOpen(true);
   };
 
   const handleSave = (e: React.FormEvent) => {
     e.preventDefault();
-    if (!code.trim()) return;
+    setFormError(null);
+    const cleanCode = code.trim().toUpperCase().slice(0, 8);
+    if (!cleanCode) {
+      setFormError('Subject code is required.');
+      return;
+    }
+    if (total < present) {
+      setFormError('Total classes cannot be less than present classes.');
+      return;
+    }
+    const dup = subjects.find(
+      (s) => s.code.toUpperCase() === cleanCode && s.id !== editing?.id
+    );
+    if (dup) {
+      setFormError(`A subject with code "${cleanCode}" already exists.`);
+      return;
+    }
     const safePresent = Math.max(0, present);
     const safeTotal = Math.max(safePresent, total);
     const parsedTarget = customTarget.trim()
@@ -586,6 +605,12 @@ export const SubjectsView: React.FC<SubjectsViewProps> = ({
                   ))}
                 </div>
               </div>
+
+              {formError && (
+                <div className="rounded-lg border-2 border-ink bg-coral-soft px-3 py-2 text-xs font-bold text-coral-deep">
+                  {formError}
+                </div>
+              )}
 
               <div className="flex gap-2.5 pt-2">
                 <button

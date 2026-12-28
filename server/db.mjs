@@ -101,11 +101,20 @@ export function initDatabase(customDbPath) {
       timestamp INTEGER NOT NULL
     );
 
+    CREATE TABLE IF NOT EXISTS holidays (
+      id TEXT PRIMARY KEY,
+      user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+      date TEXT NOT NULL,
+      label TEXT NOT NULL,
+      UNIQUE(user_id, date)
+    );
+
     CREATE INDEX IF NOT EXISTS idx_sessions_user ON sessions(user_id);
     CREATE INDEX IF NOT EXISTS idx_subjects_user ON subjects(user_id);
     CREATE INDEX IF NOT EXISTS idx_slots_user ON time_slots(user_id);
     CREATE INDEX IF NOT EXISTS idx_timetable_user ON timetable_entries(user_id);
     CREATE INDEX IF NOT EXISTS idx_logs_user ON attendance_logs(user_id);
+    CREATE INDEX IF NOT EXISTS idx_holidays_user ON holidays(user_id);
   `);
 
   // Non-destructive migration for existing SQLite DBs created before day-wise timings

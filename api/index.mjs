@@ -4,10 +4,13 @@ import {
   SESSION_COOKIE_NAME,
   buildClearSessionCookie,
   buildSessionCookie,
+  checkRateLimit,
   generateSessionToken,
+  getClientIp,
   getSessionExpiry,
   hashPassword,
   hashSessionToken,
+  isSafeOrigin,
   isValidEmail,
   parseCookies,
   sanitizeEmail,
@@ -117,11 +120,21 @@ async function ensureSchema(sql) {
           timestamp BIGINT NOT NULL
         )
       `;
+      await sql`
+        CREATE TABLE IF NOT EXISTS holidays (
+          id TEXT PRIMARY KEY,
+          user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+          date TEXT NOT NULL,
+          label TEXT NOT NULL,
+          UNIQUE(user_id, date)
+        )
+      `;
       await sql`CREATE INDEX IF NOT EXISTS idx_sessions_user ON sessions(user_id)`;
       await sql`CREATE INDEX IF NOT EXISTS idx_subjects_user ON subjects(user_id)`;
       await sql`CREATE INDEX IF NOT EXISTS idx_slots_user ON time_slots(user_id)`;
       await sql`CREATE INDEX IF NOT EXISTS idx_timetable_user ON timetable_entries(user_id)`;
       await sql`CREATE INDEX IF NOT EXISTS idx_logs_user ON attendance_logs(user_id)`;
+      await sql`CREATE INDEX IF NOT EXISTS idx_holidays_user ON holidays(user_id)`;
     })().catch((err) => {
       schemaReadyPromise = null;
       throw err;
@@ -246,7 +259,7 @@ async function buildDashboardPayload(sql, userId) {
   const user = await getSanitizedUser(sql, userId);
   if (!user) return null;
 
-  const [subjectRows, timeSlots, timetable, logRows] = await Promise.all([
+  const [subjectRows, timeSlots, timetable, logRows, holidays] = await Promise.all([
     sql`
       SELECT id, code, name, type, color,
              present_count AS present, total_count AS total,
@@ -267,7 +280,10 @@ async function buildDashboardPayload(sql, userId) {
       SELECT id, date, slot_id AS "slotId", subject_id AS "subjectId",
              status, note, timestamp
       FROM attendance_logs WHERE user_id = ${userId}
-      ORDER BY timestamp DESC LIMIT 250
+      ORDER BY timestamp DESC LIMIT 500
+    `,
+    sql`
+      SELECT id, date, label FROM holidays WHERE user_id = ${userId} ORDER BY date ASC
     `,
   ]);
 
@@ -285,6 +301,7 @@ async function buildDashboardPayload(sql, userId) {
       ...l,
       timestamp: Number(l.timestamp),
     })),
+    holidays,
     settings: {
       studentName: user.fullName,
       targetPercent: user.targetPercent,
@@ -308,6 +325,11 @@ export default async function handler(req, res) {
   const pathname = rewrittenPath ? (rewrittenPath.startsWith('/') ? rewrittenPath : `/${rewrittenPath}`) : url.pathname;
   const method = (req.method || 'GET').toUpperCase();
 
+  // CSRF protection for state-changing API requests
+  if (pathname.startsWith('/api/') && !isSafeOrigin(req)) {
+    return sendJson(res, 403, { error: 'Forbidden: invalid request origin.' });
+  }
+
   try {
     await ensureSchema(sql);
 
@@ -322,6 +344,16 @@ export default async function handler(req, res) {
       const body = await readJsonBody(req);
       const email = sanitizeEmail(body.email);
       const password = String(body.password ?? '');
+
+      const ipLimit = checkRateLimit(`login:${getClientIp(req)}:${email}`, 12, 60 * 1000);
+      if (!ipLimit.allowed) {
+        return sendJson(
+          res,
+          429,
+          { error: `Too many login attempts. Please wait ${ipLimit.retryAfterSec}s and try again.` },
+          { 'Retry-After': String(ipLimit.retryAfterSec) }
+        );
+      }
 
       if (!email || !password) {
         return sendJson(res, 400, { error: 'Email and password are required.' });
@@ -348,6 +380,16 @@ export default async function handler(req, res) {
     }
 
     if (method === 'POST' && pathname === '/api/auth/register') {
+      const regLimit = checkRateLimit(`register:${getClientIp(req)}`, 10, 60 * 1000);
+      if (!regLimit.allowed) {
+        return sendJson(
+          res,
+          429,
+          { error: `Too many signup attempts. Please wait ${regLimit.retryAfterSec}s.` },
+          { 'Retry-After': String(regLimit.retryAfterSec) }
+        );
+      }
+
       const body = await readJsonBody(req);
       const fullName = String(body.fullName ?? '').trim();
       const email = sanitizeEmail(body.email);
@@ -606,42 +648,45 @@ export default async function handler(req, res) {
             `;
         const existing = existingRows[0];
 
+        const logId = newId('log');
+        const tx = [];
         if (existing) {
           if (existing.status === 'present') {
-            await sql`
+            tx.push(sql`
               UPDATE subjects
               SET present_count = GREATEST(0, present_count - 1),
                   total_count = GREATEST(0, total_count - 1)
               WHERE id = ${existing.subject_id} AND user_id = ${userId}
-            `;
+            `);
           } else if (existing.status === 'absent') {
-            await sql`
+            tx.push(sql`
               UPDATE subjects SET total_count = GREATEST(0, total_count - 1)
               WHERE id = ${existing.subject_id} AND user_id = ${userId}
-            `;
+            `);
           }
-          await sql`DELETE FROM attendance_logs WHERE id = ${existing.id} AND user_id = ${userId}`;
+          tx.push(sql`DELETE FROM attendance_logs WHERE id = ${existing.id} AND user_id = ${userId}`);
         }
 
         if (status === 'present') {
-          await sql`
+          tx.push(sql`
             UPDATE subjects SET present_count = present_count + 1, total_count = total_count + 1
             WHERE id = ${subjectId} AND user_id = ${userId}
-          `;
+          `);
         } else if (status === 'absent') {
-          await sql`
+          tx.push(sql`
             UPDATE subjects SET total_count = total_count + 1
             WHERE id = ${subjectId} AND user_id = ${userId}
-          `;
+          `);
         }
 
-        const logId = newId('log');
-        await sql`
+        tx.push(sql`
           INSERT INTO attendance_logs (id, user_id, subject_id, date, slot_id, status, note, timestamp)
           VALUES (${logId}, ${userId}, ${subjectId}, ${date}, ${slotId}, ${status}, ${
           body.note ? String(body.note).slice(0, 120) : null
         }, ${Date.now()})
-        `;
+        `);
+
+        await sql.transaction(tx);
 
         return sendJson(res, 200, { ...(await buildDashboardPayload(sql, userId)), logId });
       }
@@ -654,20 +699,22 @@ export default async function handler(req, res) {
         const existing = rows[0];
         if (!existing) return sendJson(res, 404, { error: 'Attendance log not found in your account.' });
 
+        const tx = [];
         if (existing.status === 'present') {
-          await sql`
+          tx.push(sql`
             UPDATE subjects
             SET present_count = GREATEST(0, present_count - 1),
                 total_count = GREATEST(0, total_count - 1)
             WHERE id = ${existing.subject_id} AND user_id = ${userId}
-          `;
+          `);
         } else if (existing.status === 'absent') {
-          await sql`
+          tx.push(sql`
             UPDATE subjects SET total_count = GREATEST(0, total_count - 1)
             WHERE id = ${existing.subject_id} AND user_id = ${userId}
-          `;
+          `);
         }
-        await sql`DELETE FROM attendance_logs WHERE id = ${existing.id} AND user_id = ${userId}`;
+        tx.push(sql`DELETE FROM attendance_logs WHERE id = ${existing.id} AND user_id = ${userId}`);
+        await sql.transaction(tx);
         return sendJson(res, 200, await buildDashboardPayload(sql, userId));
       }
 
@@ -899,11 +946,114 @@ export default async function handler(req, res) {
         return sendJson(res, 200, await buildDashboardPayload(sql, userId));
       }
 
+      // HOLIDAYS CRUD
+      if (method === 'POST' && pathname === '/api/me/holidays') {
+        const body = await readJsonBody(req);
+        const date = String(body.date ?? '').trim();
+        const label = String(body.label ?? 'Holiday').trim().slice(0, 60) || 'Holiday';
+        if (!/^\d{4}-\d{2}-\d{2}$/.test(date)) {
+          return sendJson(res, 400, { error: 'Valid date (YYYY-MM-DD) is required.' });
+        }
+        await sql`
+          INSERT INTO holidays (id, user_id, date, label)
+          VALUES (${newId('hol')}, ${userId}, ${date}, ${label})
+          ON CONFLICT (user_id, date) DO UPDATE SET label = EXCLUDED.label
+        `;
+        return sendJson(res, 201, await buildDashboardPayload(sql, userId));
+      }
+
+      const holidayMatch = matchPath('/api/me/holidays/:holidayId', pathname);
+      if (holidayMatch && method === 'DELETE') {
+        const deleted = await sql`
+          DELETE FROM holidays WHERE id = ${holidayMatch.holidayId} AND user_id = ${userId} RETURNING id
+        `;
+        if (deleted.length === 0) {
+          return sendJson(res, 404, { error: 'Holiday not found in your account.' });
+        }
+        return sendJson(res, 200, await buildDashboardPayload(sql, userId));
+      }
+
+      // CHANGE PASSWORD
+      if (method === 'POST' && pathname === '/api/me/change-password') {
+        const body = await readJsonBody(req);
+        const currentPassword = String(body.currentPassword ?? '');
+        const newPassword = String(body.newPassword ?? '');
+        if (!currentPassword || newPassword.length < 8) {
+          return sendJson(res, 400, {
+            error: 'Current password and a new password (min 8 characters) are required.',
+          });
+        }
+        const rows = await sql`SELECT password_hash FROM users WHERE id = ${userId}`;
+        if (!rows[0] || !verifyPassword(currentPassword, rows[0].password_hash)) {
+          return sendJson(res, 401, { error: 'Current password is incorrect.' });
+        }
+        await sql`UPDATE users SET password_hash = ${hashPassword(newPassword)} WHERE id = ${userId}`;
+        await sql`DELETE FROM sessions WHERE user_id = ${userId} AND id != ${auth.sessionHash}`;
+        return sendJson(res, 200, { ok: true });
+      }
+
+      // DELETE ACCOUNT
+      if (method === 'DELETE' && pathname === '/api/me/account') {
+        const body = await readJsonBody(req);
+        const password = String(body.password ?? '');
+        const rows = await sql`SELECT password_hash FROM users WHERE id = ${userId}`;
+        if (!rows[0] || !verifyPassword(password, rows[0].password_hash)) {
+          return sendJson(res, 401, { error: 'Password is incorrect. Account was not deleted.' });
+        }
+        await sql`DELETE FROM users WHERE id = ${userId}`;
+        return sendJson(res, 200, { ok: true }, { 'Set-Cookie': buildClearSessionCookie() });
+      }
+
+      // SERVER-SIDE OPTIONAL OCR (uses server GEMINI_API_KEY env var if set)
+      if (method === 'POST' && pathname === '/api/me/scan-timetable') {
+        const serverKey = process.env.GEMINI_API_KEY;
+        if (!serverKey) {
+          return sendJson(res, 503, {
+            error: 'Server OCR key not configured. Add your own optional Gemini API key in Settings.',
+          });
+        }
+        const body = await readJsonBody(req);
+        const base64 = String(body.base64 ?? '');
+        const mimeType = String(body.mimeType ?? 'image/jpeg');
+        if (!base64) return sendJson(res, 400, { error: 'Image data is required.' });
+
+        const prompt = `Extract the weekly college class timetable from this image.
+Return ONLY valid JSON (no markdown fences) matching this schema:
+{
+  "slots": [{ "start": "09:00", "end": "10:00" }],
+  "schedule": { "Mon": ["SUB1", "SUB2", null], "Tue": [], "Wed": [], "Thu": [], "Fri": [], "Sat": [] }
+}
+Use short subject codes (max 8 chars, uppercase). Use null for free periods.`;
+
+        const apiRes = await fetch(
+          `https://generativelanguage.googleapis.com/v1beta/models/gemini-2.0-flash:generateContent?key=${encodeURIComponent(
+            serverKey
+          )}`,
+          {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+              contents: [
+                { parts: [{ text: prompt }, { inline_data: { mime_type: mimeType, data: base64 } }] },
+              ],
+            }),
+          }
+        );
+        if (!apiRes.ok) {
+          return sendJson(res, 502, { error: `OCR provider returned ${apiRes.status}.` });
+        }
+        const ocrJson = await apiRes.json();
+        const rawText = ocrJson?.candidates?.[0]?.content?.parts?.[0]?.text ?? '';
+        const cleaned = rawText.replace(/```json/gi, '').replace(/```/g, '').trim();
+        return sendJson(res, 200, JSON.parse(cleaned));
+      }
+
       if (method === 'POST' && pathname === '/api/me/reset') {
         await sql`DELETE FROM attendance_logs WHERE user_id = ${userId}`;
         await sql`DELETE FROM timetable_entries WHERE user_id = ${userId}`;
         await sql`DELETE FROM subjects WHERE user_id = ${userId}`;
         await sql`DELETE FROM time_slots WHERE user_id = ${userId}`;
+        await sql`DELETE FROM holidays WHERE user_id = ${userId}`;
         return sendJson(res, 200, await buildDashboardPayload(sql, userId));
       }
 

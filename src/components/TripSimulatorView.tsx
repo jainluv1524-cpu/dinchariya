@@ -3,8 +3,10 @@ import {
   AlertTriangle,
   CheckCircle2,
   CalendarRange,
+  Plus,
+  Trash2,
 } from 'lucide-react';
-import { Subject, TimetableEntry } from '../types';
+import { Holiday, Subject, TimetableEntry } from '../types';
 import {
   COLOR_STYLES,
   addDaysISO,
@@ -19,26 +21,39 @@ import { TargetCriteriaButton } from './TargetCriteriaButton';
 interface TripSimulatorViewProps {
   subjects: Subject[];
   timetable: TimetableEntry[];
+  holidays?: Holiday[];
   targetPercent: number;
   includeSaturday: boolean;
   onChangeTarget: (nextTarget: number) => void;
   onToggleSaturday: (val: boolean) => void;
+  onAddHoliday?: (date: string, label: string) => void;
+  onDeleteHoliday?: (holidayId: string) => void;
 }
 
 export const TripSimulatorView: React.FC<TripSimulatorViewProps> = ({
   subjects,
   timetable,
+  holidays = [],
   targetPercent,
   includeSaturday,
   onChangeTarget,
   onToggleSaturday,
+  onAddHoliday,
+  onDeleteHoliday,
 }) => {
   const today = getTodayISO();
   const [startDate, setStartDate] = useState(today);
-  const [endDate, setEndDate] = useState(() => addDaysISO(today, 3)); // default: 4 din ghar!
+  const [endDate, setEndDate] = useState(() => addDaysISO(today, 3)); // default: 4 days
   const [subjectFilterId, setSubjectFilterId] = useState<string | 'ALL'>('ALL');
   const [excludedDates, setExcludedDates] = useState<Set<string>>(() => new Set());
   const [hoverIdx, setHoverIdx] = useState<number | null>(null);
+  const [holDate, setHolDate] = useState('');
+  const [holLabel, setHolLabel] = useState('');
+
+  const holidayMap = useMemo(
+    () => new Map(holidays.map((h) => [h.date, h.label])),
+    [holidays]
+  );
 
   const applyPreset = (numDays: number) => {
     setStartDate(today);
@@ -65,6 +80,7 @@ export const TripSimulatorView: React.FC<TripSimulatorViewProps> = ({
         timetable,
         includeSaturday,
         excludedDates,
+        holidayDates: holidayMap,
         subjectFilterId,
         defaultTargetPercent: targetPercent,
       }),
@@ -75,6 +91,7 @@ export const TripSimulatorView: React.FC<TripSimulatorViewProps> = ({
       timetable,
       includeSaturday,
       excludedDates,
+      holidayMap,
       subjectFilterId,
       targetPercent,
     ]
@@ -532,6 +549,10 @@ export const TripSimulatorView: React.FC<TripSimulatorViewProps> = ({
                           <span className="text-[11px] font-bold text-muted">
                             Sunday — Holiday
                           </span>
+                        ) : day.holidayLabel ? (
+                          <span className="rounded bg-[#fdf8d7] px-1.5 py-0.5 text-[11px] font-bold text-amber-800 border border-amber-500/50">
+                            Holiday: {day.holidayLabel}
+                          </span>
                         ) : isSatOff ? (
                           <span className="text-[11px] font-bold text-muted">
                             Saturday excluded
@@ -639,6 +660,74 @@ export const TripSimulatorView: React.FC<TripSimulatorViewProps> = ({
           </div>
         </section>
       </div>
+
+      {/* Declared Holidays / Exam Breaks Panel */}
+      {onAddHoliday && onDeleteHoliday && (
+        <section className="ink-card p-5">
+          <h3 className="font-hand text-2xl font-bold text-ink">
+            Holidays &amp; Exam Breaks
+          </h3>
+          <p className="text-xs text-muted">
+            Dates listed here are automatically excluded from trip simulations.
+          </p>
+
+          <form
+            onSubmit={(e) => {
+              e.preventDefault();
+              if (!holDate) return;
+              onAddHoliday(holDate, holLabel.trim() || 'Holiday');
+              setHolDate('');
+              setHolLabel('');
+            }}
+            className="mt-3 flex flex-col gap-2 sm:flex-row"
+          >
+            <input
+              type="date"
+              required
+              value={holDate}
+              onChange={(e) => setHolDate(e.target.value)}
+              className="rounded-lg border-2 border-ink bg-white px-3 py-2 text-xs font-bold"
+            />
+            <input
+              type="text"
+              value={holLabel}
+              onChange={(e) => setHolLabel(e.target.value)}
+              placeholder="Holiday or exam break name"
+              className="flex-1 rounded-lg border-2 border-ink bg-white px-3 py-2 text-xs font-semibold"
+            />
+            <button
+              type="submit"
+              className="ink-btn inline-flex items-center justify-center gap-1.5 bg-highlight px-4 py-2 text-xs font-extrabold text-ink"
+            >
+              <Plus className="h-3.5 w-3.5" />
+              Add Date
+            </button>
+          </form>
+
+          {holidays.length > 0 && (
+            <div className="mt-3 flex flex-wrap gap-2">
+              {holidays.map((h) => (
+                <div
+                  key={h.id}
+                  className="inline-flex items-center gap-2 rounded-lg border-2 border-ink bg-[#fdf8d7] px-2.5 py-1 text-xs font-bold text-ink"
+                >
+                  <span>
+                    {formatDateShort(h.date)} · {h.label}
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => onDeleteHoliday(h.id)}
+                    className="text-muted hover:text-coral-deep"
+                    aria-label={`Remove ${h.label}`}
+                  >
+                    <Trash2 className="h-3.5 w-3.5" />
+                  </button>
+                </div>
+              ))}
+            </div>
+          )}
+        </section>
+      )}
     </div>
   );
 };

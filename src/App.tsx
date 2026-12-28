@@ -375,6 +375,40 @@ export function App() {
     showToast(`Attendance requirement updated to ${clamped}%`);
   };
 
+  const handleAddHoliday = async (date: string, label: string) => {
+    try {
+      const res = await api.addHoliday(date, label);
+      setDashboard(res);
+      showToast(`Holiday added: ${label}`);
+    } catch (err) {
+      refreshAfterError(err);
+    }
+  };
+
+  const handleDeleteHoliday = async (holidayId: string) => {
+    try {
+      const res = await api.deleteHoliday(holidayId);
+      setDashboard(res);
+      showToast('Holiday removed');
+    } catch (err) {
+      refreshAfterError(err);
+    }
+  };
+
+  const handleChangePassword = async (currentPassword: string, newPassword: string) => {
+    await api.changePassword(currentPassword, newPassword);
+    showToast('Password updated');
+  };
+
+  const handleDeleteAccount = async (password: string) => {
+    await api.deleteAccount(password);
+    setAuthUser(null);
+    setDashboard(null);
+    setSettingsOpen(false);
+    setShareOpen(false);
+    window.history.replaceState({}, '', '/');
+  };
+
   const handleReset = async () => {
     try {
       const res = await api.resetAccount();
@@ -492,6 +526,7 @@ export function App() {
             timeSlots={state.timeSlots}
             timetable={state.timetable}
             logs={state.logs}
+            holidays={dashboard?.holidays ?? []}
             targetPercent={state.settings.targetPercent}
             studentName={authUser.fullName}
             user={authUser}
@@ -535,10 +570,13 @@ export function App() {
           <TripSimulatorView
             subjects={state.subjects}
             timetable={state.timetable}
+            holidays={dashboard?.holidays ?? []}
             targetPercent={state.settings.targetPercent}
             includeSaturday={state.settings.includeSaturdayInTrip}
             onChangeTarget={handleChangeTarget}
             onToggleSaturday={setIncludeSaturday}
+            onAddHoliday={handleAddHoliday}
+            onDeleteHoliday={handleDeleteHoliday}
           />
         )}
       </main>
@@ -560,6 +598,8 @@ export function App() {
         onLogout={handleLogout}
         onUpdateProfile={handleUpdateProfile}
         onStartEmpty={() => handleReset()}
+        onChangePassword={handleChangePassword}
+        onDeleteAccount={handleDeleteAccount}
       />
 
       <ShareCardModal

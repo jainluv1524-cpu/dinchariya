@@ -4,6 +4,7 @@ import {
   Check,
   Clock,
   Copy,
+  Download,
   Edit3,
   FileSpreadsheet,
   Plus,
@@ -20,6 +21,8 @@ import {
   TimetableEntry,
 } from '../types';
 import { COLOR_STYLES, DAYS, DAY_FULL, formatTime12h } from '../utils/attendance';
+import { downloadTimetableICS } from '../utils/ics';
+import { api } from '../api/client';
 
 interface TimetableViewProps {
   subjects: Subject[];
@@ -82,6 +85,8 @@ export const TimetableView: React.FC<TimetableViewProps> = ({
   const [modalEnd, setModalEnd] = useState('');
   const [quickSubCode, setQuickSubCode] = useState('');
   const [quickSubName, setQuickSubName] = useState('');
+  const [formError, setFormError] = useState<string | null>(null);
+  const [savingClass, setSavingClass] = useState(false);
 
   // Copy Day modal
   const [copySource, setCopySource] = useState<DayOfWeek | null>(null);
@@ -153,6 +158,7 @@ export const TimetableView: React.FC<TimetableViewProps> = ({
     }
     setQuickSubCode('');
     setQuickSubName('');
+    setFormError(null);
     setClassModalOpen(true);
   };
 
@@ -164,44 +170,61 @@ export const TimetableView: React.FC<TimetableViewProps> = ({
     setModalEnd(entry.effEnd);
     setQuickSubCode('');
     setQuickSubName('');
+    setFormError(null);
     setClassModalOpen(true);
   };
 
   const handleSaveClass = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!modalStart || !modalEnd) return;
-
-    let chosenSubjectId = modalSubjectId;
-    if (!chosenSubjectId && quickSubCode.trim()) {
-      const created = await onAddSubjectQuick({
-        code: quickSubCode.trim().toUpperCase().slice(0, 8),
-        name: quickSubName.trim() || quickSubCode.trim().toUpperCase(),
-        type: quickSubCode.toUpperCase().includes('LAB') ? 'Lab' : 'Lecture',
-        color: PALETTE[subjects.length % PALETTE.length],
-        present: 0,
-        total: 0,
-      });
-      if (!created) return;
-      chosenSubjectId = created.id;
+    setFormError(null);
+    if (!modalStart || !modalEnd) {
+      setFormError('Start and end times are required.');
+      return;
     }
-    if (!chosenSubjectId) return;
-
-    if (editingEntry) {
-      onUpdateDayClass(editingEntry.id, {
-        day: modalDay,
-        subjectId: chosenSubjectId,
-        start: modalStart,
-        end: modalEnd,
-      });
-    } else {
-      onAddDayClass({
-        day: modalDay,
-        subjectId: chosenSubjectId,
-        start: modalStart,
-        end: modalEnd,
-      });
+    if (modalEnd <= modalStart) {
+      setFormError('End time must be after start time.');
+      return;
     }
-    setClassModalOpen(false);
+
+    setSavingClass(true);
+    try {
+      let chosenSubjectId = modalSubjectId;
+      if (!chosenSubjectId && quickSubCode.trim()) {
+        const created = await onAddSubjectQuick({
+          code: quickSubCode.trim().toUpperCase().slice(0, 8),
+          name: quickSubName.trim() || quickSubCode.trim().toUpperCase(),
+          type: quickSubCode.toUpperCase().includes('LAB') ? 'Lab' : 'Lecture',
+          color: PALETTE[subjects.length % PALETTE.length],
+          present: 0,
+          total: 0,
+        });
+        if (!created) return;
+        chosenSubjectId = created.id;
+      }
+      if (!chosenSubjectId) {
+        setFormError('Please select or create a subject.');
+        return;
+      }
+
+      if (editingEntry) {
+        await onUpdateDayClass(editingEntry.id, {
+          day: modalDay,
+          subjectId: chosenSubjectId,
+          start: modalStart,
+          end: modalEnd,
+        });
+      } else {
+        await onAddDayClass({
+          day: modalDay,
+          subjectId: chosenSubjectId,
+          start: modalStart,
+          end: modalEnd,
+        });
+      }
+      setClassModalOpen(false);
+    } finally {
+      setSavingClass(false);
+    }
   };
 
   const handleOpenCopy = (day: DayOfWeek) => {
@@ -237,20 +260,19 @@ export const TimetableView: React.FC<TimetableViewProps> = ({
 
   const handleAutoScanWithGemini = async () => {
     if (!scanImage) return;
-    if (!geminiApiKey) {
-      setScanStatus({
-        kind: 'info',
-        text: 'Add your Gemini API key in Settings to enable auto-OCR, or add classes day-wise below.',
-      });
-      return;
-    }
 
     setIsScanning(true);
     setScanStatus({ kind: 'info', text: 'Scanning timetable from photo...' });
 
     try {
       const base64 = scanImage.split(',')[1] ?? '';
-      const prompt = `Extract the weekly college class timetable from this image.
+      let parsed: {
+        slots: { start: string; end: string }[];
+        schedule: Record<string, (string | null)[]>;
+      };
+
+      if (geminiApiKey) {
+        const prompt = `Extract the weekly college class timetable from this image.
 Return ONLY valid JSON (no markdown fences) matching this schema:
 {
   "slots": [{ "start": "09:00", "end": "10:00" }],
@@ -261,35 +283,36 @@ Return ONLY valid JSON (no markdown fences) matching this schema:
 }
 Use short subject codes (max 8 chars, uppercase). Use null for free periods.`;
 
-      const res = await fetch(
-        `https://generativelanguage.googleapis.com/v1beta/models/gemini-2.0-flash:generateContent?key=${encodeURIComponent(
-          geminiApiKey
-        )}`,
-        {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({
-            contents: [
-              {
-                parts: [
-                  { text: prompt },
-                  { inline_data: { mime_type: scanMime, data: base64 } },
-                ],
-              },
-            ],
-          }),
-        }
-      );
+        const res = await fetch(
+          `https://generativelanguage.googleapis.com/v1beta/models/gemini-2.0-flash:generateContent?key=${encodeURIComponent(
+            geminiApiKey
+          )}`,
+          {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+              contents: [
+                {
+                  parts: [
+                    { text: prompt },
+                    { inline_data: { mime_type: scanMime, data: base64 } },
+                  ],
+                },
+              ],
+            }),
+          }
+        );
 
-      if (!res.ok) throw new Error(`API returned ${res.status}`);
+        if (!res.ok) throw new Error(`API returned ${res.status}`);
 
-      const json = await res.json();
-      const rawText: string = json?.candidates?.[0]?.content?.parts?.[0]?.text ?? '';
-      const cleaned = rawText.replace(/```json/gi, '').replace(/```/g, '').trim();
-      const parsed = JSON.parse(cleaned) as {
-        slots: { start: string; end: string }[];
-        schedule: Record<string, (string | null)[]>;
-      };
+        const json = await res.json();
+        const rawText: string = json?.candidates?.[0]?.content?.parts?.[0]?.text ?? '';
+        const cleaned = rawText.replace(/```json/gi, '').replace(/```/g, '').trim();
+        parsed = JSON.parse(cleaned);
+      } else {
+        // Try optional server-side OCR key if host configured GEMINI_API_KEY
+        parsed = await api.scanTimetableServer(base64, scanMime);
+      }
 
       const newSlots: TimeSlot[] = (parsed.slots ?? []).map((s, idx) => ({
         id: `scan-slot-${idx + 1}`,
@@ -557,6 +580,17 @@ Use short subject codes (max 8 chars, uppercase). Use null for free periods.`;
           </p>
         </div>
         <div className="flex flex-wrap gap-2">
+          {totalWeeklyClasses > 0 && (
+            <button
+              type="button"
+              onClick={() => downloadTimetableICS(timetable, subjects)}
+              className="ink-btn inline-flex items-center gap-1.5 bg-white px-3 py-2 text-xs font-extrabold text-ink"
+              title="Export weekly schedule to Google/Apple Calendar (.ics)"
+            >
+              <Download className="h-4 w-4" />
+              Export .ics
+            </button>
+          )}
           <button
             type="button"
             onClick={() => setPasteOpen(true)}
@@ -857,12 +891,23 @@ Use short subject codes (max 8 chars, uppercase). Use null for free periods.`;
                 </div>
               </div>
 
+              {formError && (
+                <div className="rounded-lg border-2 border-ink bg-coral-soft px-3 py-2 text-xs font-bold text-coral-deep">
+                  {formError}
+                </div>
+              )}
+
               <div className="flex gap-2 pt-1">
                 <button
                   type="submit"
-                  className="ink-btn flex-1 bg-highlight py-2.5 text-sm font-extrabold text-ink"
+                  disabled={savingClass}
+                  className="ink-btn flex-1 bg-highlight py-2.5 text-sm font-extrabold text-ink disabled:opacity-60"
                 >
-                  {editingEntry ? 'Save Changes' : `Add to ${DAY_FULL[modalDay]}`}
+                  {savingClass
+                    ? 'Saving...'
+                    : editingEntry
+                      ? 'Save Changes'
+                      : `Add to ${DAY_FULL[modalDay]}`}
                 </button>
                 <button
                   type="button"

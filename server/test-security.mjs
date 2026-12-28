@@ -303,6 +303,103 @@ async function runTests() {
       assert.equal(dash.json.subjects[0].total, 13);
     });
 
+    await test('Student B adds/deletes holidays isolated from Student A', async () => {
+      const addH = await req(baseUrl, '/api/me/holidays', {
+        method: 'POST',
+        cookie: cookieB,
+        body: { date: '2026-12-30', label: 'Winter Break' },
+      });
+      assert.equal(addH.status, 201);
+      assert.equal(addH.json.holidays.length, 1);
+      const holId = addH.json.holidays[0].id;
+
+      // Student A cannot see or delete Student B's holiday
+      const aDash = await req(baseUrl, '/api/me/dashboard', { cookie: cookieA });
+      assert.equal(aDash.json.holidays.length, 0);
+      assert.equal(
+        (await req(baseUrl, `/api/me/holidays/${holId}`, { method: 'DELETE', cookie: cookieA })).status,
+        404
+      );
+
+      const delB = await req(baseUrl, `/api/me/holidays/${holId}`, { method: 'DELETE', cookie: cookieB });
+      assert.equal(delB.status, 200);
+      assert.equal(delB.json.holidays.length, 0);
+    });
+
+    await test('Cross-origin CSRF mutation is rejected with 403', async () => {
+      const res = await fetch(`${baseUrl}/api/me/settings`, {
+        method: 'PATCH',
+        headers: {
+          Cookie: cookieA,
+          Origin: 'https://evil.example',
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({ targetPercent: 55 }),
+      });
+      assert.equal(res.status, 403);
+    });
+
+    await test('Change password verifies current password & rejects old password', async () => {
+      const bad = await req(baseUrl, '/api/me/change-password', {
+        method: 'POST',
+        cookie: cookieB,
+        body: { currentPassword: 'WrongPassword', newPassword: 'NewPassword@9' },
+      });
+      assert.equal(bad.status, 401);
+
+      const ok = await req(baseUrl, '/api/me/change-password', {
+        method: 'POST',
+        cookie: cookieB,
+        body: { currentPassword: 'MyPassword@1', newPassword: 'NewPassword@9' },
+      });
+      assert.equal(ok.status, 200);
+
+      const oldLogin = await req(baseUrl, '/api/auth/login', {
+        method: 'POST',
+        body: { email: 'meera@college.edu', password: 'MyPassword@1' },
+      });
+      assert.equal(oldLogin.status, 401);
+
+      const newLogin = await req(baseUrl, '/api/auth/login', {
+        method: 'POST',
+        body: { email: 'meera@college.edu', password: 'NewPassword@9' },
+      });
+      assert.equal(newLogin.status, 200);
+      cookieB = newLogin.setCookie;
+    });
+
+    await test('Delete account requires password and cascades all student data', async () => {
+      const bad = await req(baseUrl, '/api/me/account', {
+        method: 'DELETE',
+        cookie: cookieB,
+        body: { password: 'WrongPassword' },
+      });
+      assert.equal(bad.status, 401);
+
+      const ok = await req(baseUrl, '/api/me/account', {
+        method: 'DELETE',
+        cookie: cookieB,
+        body: { password: 'NewPassword@9' },
+      });
+      assert.equal(ok.status, 200);
+
+      const after = await req(baseUrl, '/api/auth/me', { cookie: cookieB });
+      assert.equal(after.status, 401);
+    });
+
+    await test('Rate limiter returns 429 after repeated failed logins', async () => {
+      let lastStatus = 0;
+      for (let i = 0; i < 14; i += 1) {
+        const r = await req(baseUrl, '/api/auth/login', {
+          method: 'POST',
+          body: { email: 'ratelimit@college.edu', password: 'wrong' },
+        });
+        lastStatus = r.status;
+        if (lastStatus === 429) break;
+      }
+      assert.equal(lastStatus, 429);
+    });
+
     await test('Logout revokes server session token (reusing cookie returns 401)', async () => {
       const out = await req(baseUrl, '/api/auth/logout', { method: 'POST', cookie: cookieA });
       assert.equal(out.status, 200);

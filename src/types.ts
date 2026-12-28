@@ -72,11 +72,18 @@ export interface AppState {
 
 export type TabId = 'today' | 'subjects' | 'timetable' | 'trip';
 
+export interface Holiday {
+  id: string;
+  date: string; // YYYY-MM-DD
+  label: string;
+}
+
 export interface StudentDashboardResponse {
   user: AuthUser;
   subjects: Subject[];
   timeSlots: TimeSlot[];
   timetable: TimetableEntry[];
   logs: AttendanceLog[];
+  holidays?: Holiday[];
   settings: AppSettings;
 }

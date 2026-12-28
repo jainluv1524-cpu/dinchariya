@@ -69,3 +69,65 @@ export function sanitizeEmail(email) {
 export function isValidEmail(email) {
   return /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email);
 }
+
+// Sliding-window in-memory rate limiter for auth routes
+const rateBuckets = new Map();
+
+export function checkRateLimit(key, maxAttempts = 10, windowMs = 60 * 1000) {
+  const now = Date.now();
+  const hits = (rateBuckets.get(key) ?? []).filter((ts) => now - ts < windowMs);
+  if (hits.length >= maxAttempts) {
+    rateBuckets.set(key, hits);
+    const retryAfterSec = Math.max(1, Math.ceil((windowMs - (now - hits[0])) / 1000));
+    return { allowed: false, retryAfterSec };
+  }
+  hits.push(now);
+  rateBuckets.set(key, hits);
+  // Periodic pruning
+  if (rateBuckets.size > 2000) {
+    for (const [k, arr] of rateBuckets.entries()) {
+      const fresh = arr.filter((ts) => now - ts < windowMs);
+      if (fresh.length === 0) rateBuckets.delete(k);
+      else rateBuckets.set(k, fresh);
+    }
+  }
+  return { allowed: true, retryAfterSec: 0 };
+}
+
+export function resetRateLimits() {
+  rateBuckets.clear();
+}
+
+export function getClientIp(req) {
+  const fwd = req.headers['x-forwarded-for'];
+  if (typeof fwd === 'string' && fwd.trim()) {
+    return fwd.split(',')[0].trim();
+  }
+  return req.socket?.remoteAddress || 'unknown';
+}
+
+/**
+ * CSRF protection for cookie-authenticated mutations:
+ * If Origin or Referer is present, ensure its host matches the request Host
+ * (or an explicitly allowed CORS origin).
+ */
+export function isSafeOrigin(req, allowedOrigins = new Set()) {
+  const method = (req.method || 'GET').toUpperCase();
+  if (method === 'GET' || method === 'HEAD' || method === 'OPTIONS') return true;
+
+  const origin = req.headers.origin;
+  const referer = req.headers.referer;
+  const host = req.headers.host;
+
+  if (!origin && !referer) return true; // Non-browser / same-process CLI clients
+
+  const candidate = origin || referer;
+  try {
+    const parsed = new URL(candidate);
+    if (origin && allowedOrigins.has(origin)) return true;
+    if (!host) return true;
+    return parsed.host === host;
+  } catch {
+    return false;
+  }
+}

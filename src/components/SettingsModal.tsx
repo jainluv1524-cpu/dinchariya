@@ -28,6 +28,8 @@ interface SettingsModalProps {
     notificationsEnabled?: boolean;
   }) => void;
   onStartEmpty: () => void;
+  onChangePassword?: (currentPassword: string, newPassword: string) => Promise<void>;
+  onDeleteAccount?: (password: string) => Promise<void>;
 }
 
 export const SettingsModal: React.FC<SettingsModalProps> = ({
@@ -39,9 +41,23 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   onLogout,
   onUpdateProfile,
   onStartEmpty,
+  onChangePassword,
+  onDeleteAccount,
 }) => {
   const [notifMsg, setNotifMsg] = useState('');
   const [confirmClear, setConfirmClear] = useState(false);
+
+  // Change password state
+  const [curPwd, setCurPwd] = useState('');
+  const [newPwd, setNewPwd] = useState('');
+  const [pwdMsg, setPwdMsg] = useState<{ kind: 'ok' | 'err'; text: string } | null>(null);
+  const [pwdBusy, setPwdBusy] = useState(false);
+
+  // Delete account state
+  const [showDeleteBox, setShowDeleteBox] = useState(false);
+  const [delPwd, setDelPwd] = useState('');
+  const [delErr, setDelErr] = useState<string | null>(null);
+  const [delBusy, setDelBusy] = useState(false);
 
   const [fullName, setFullName] = useState(user.fullName);
   const [rollNumber, setRollNumber] = useState(user.rollNumber);
@@ -60,8 +76,23 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
       setTargetPercent(settings.targetPercent);
       setNotifMsg('');
       setConfirmClear(false);
+      setCurPwd('');
+      setNewPwd('');
+      setPwdMsg(null);
+      setShowDeleteBox(false);
+      setDelPwd('');
+      setDelErr(null);
     }
   }, [open, user, settings.targetPercent]);
+
+  useEffect(() => {
+    if (!open) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') onClose();
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [open, onClose]);
 
   if (!open) return null;
 
@@ -278,6 +309,73 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
             />
           </div>
 
+          {onChangePassword && (
+            <form
+              onSubmit={async (e) => {
+                e.preventDefault();
+                setPwdMsg(null);
+                setPwdBusy(true);
+                try {
+                  await onChangePassword(curPwd, newPwd);
+                  setCurPwd('');
+                  setNewPwd('');
+                  setPwdMsg({ kind: 'ok', text: 'Password updated. Other sessions signed out.' });
+                } catch (err) {
+                  setPwdMsg({
+                    kind: 'err',
+                    text: err instanceof Error ? err.message : 'Could not update password.',
+                  });
+                } finally {
+                  setPwdBusy(false);
+                }
+              }}
+              className="space-y-2.5 rounded-xl border-2 border-ink/25 bg-white p-4"
+            >
+              <p className="text-xs font-extrabold uppercase tracking-wider text-ink">
+                Change Password
+              </p>
+              <div className="grid gap-2 sm:grid-cols-2">
+                <input
+                  type="password"
+                  required
+                  value={curPwd}
+                  onChange={(e) => setCurPwd(e.target.value)}
+                  placeholder="Current password"
+                  className="rounded-lg border-2 border-ink/40 bg-[#faf9f4] px-3 py-1.5 text-xs font-semibold focus:border-ink focus:outline-none"
+                />
+                <input
+                  type="password"
+                  required
+                  minLength={8}
+                  value={newPwd}
+                  onChange={(e) => setNewPwd(e.target.value)}
+                  placeholder="New password (min 8)"
+                  className="rounded-lg border-2 border-ink/40 bg-[#faf9f4] px-3 py-1.5 text-xs font-semibold focus:border-ink focus:outline-none"
+                />
+              </div>
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                {pwdMsg ? (
+                  <p
+                    className={`text-[11px] font-bold ${
+                      pwdMsg.kind === 'ok' ? 'text-mint-deep' : 'text-coral-deep'
+                    }`}
+                  >
+                    {pwdMsg.text}
+                  </p>
+                ) : (
+                  <span />
+                )}
+                <button
+                  type="submit"
+                  disabled={pwdBusy}
+                  className="ink-btn bg-sky px-3 py-1.5 text-xs font-extrabold text-sky-deep disabled:opacity-60"
+                >
+                  {pwdBusy ? 'Updating...' : 'Update Password'}
+                </button>
+              </div>
+            </form>
+          )}
+
           <div className="space-y-2.5 border-t-2 border-dashed border-ink/20 pt-4">
             <div className="grid grid-cols-2 gap-2.5">
               <button
@@ -336,6 +434,67 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                   </button>
                 </div>
               </div>
+            )}
+
+            {onDeleteAccount && (
+              !showDeleteBox ? (
+                <button
+                  type="button"
+                  onClick={() => setShowDeleteBox(true)}
+                  className="w-full pt-1 text-center text-[11px] font-bold text-coral-deep underline"
+                >
+                  Delete Account &amp; All Data
+                </button>
+              ) : (
+                <form
+                  onSubmit={async (e) => {
+                    e.preventDefault();
+                    setDelErr(null);
+                    setDelBusy(true);
+                    try {
+                      await onDeleteAccount(delPwd);
+                    } catch (err) {
+                      setDelErr(err instanceof Error ? err.message : 'Could not delete account.');
+                    } finally {
+                      setDelBusy(false);
+                    }
+                  }}
+                  className="space-y-2 rounded-lg border-2 border-coral-deep bg-coral-soft p-3 text-xs"
+                >
+                  <p className="font-bold text-coral-deep">
+                    Enter your password to permanently delete your account and all records:
+                  </p>
+                  <input
+                    type="password"
+                    required
+                    value={delPwd}
+                    onChange={(e) => setDelPwd(e.target.value)}
+                    placeholder="Confirm password"
+                    className="w-full rounded-lg border-2 border-ink bg-white px-2.5 py-1.5 text-xs font-semibold"
+                  />
+                  {delErr && <p className="font-bold text-coral-deep">{delErr}</p>}
+                  <div className="flex gap-2">
+                    <button
+                      type="submit"
+                      disabled={delBusy}
+                      className="ink-btn bg-[#cf2f25] px-3 py-1 font-extrabold text-white disabled:opacity-60"
+                    >
+                      {delBusy ? 'Deleting...' : 'Delete Permanently'}
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setShowDeleteBox(false);
+                        setDelPwd('');
+                        setDelErr(null);
+                      }}
+                      className="ink-btn bg-white px-3 py-1 font-bold"
+                    >
+                      Cancel
+                    </button>
+                  </div>
+                </form>
+              )
             )}
           </div>
         </div>

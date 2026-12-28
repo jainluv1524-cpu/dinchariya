@@ -7,10 +7,13 @@ import {
   SESSION_COOKIE_NAME,
   buildClearSessionCookie,
   buildSessionCookie,
+  checkRateLimit,
   generateSessionToken,
+  getClientIp,
   getSessionExpiry,
   hashPassword,
   hashSessionToken,
+  isSafeOrigin,
   isValidEmail,
   parseCookies,
   sanitizeEmail,
@@ -240,7 +243,13 @@ export function createAppServer({ dbPath } = {}) {
         `SELECT id, date, slot_id AS slotId, subject_id AS subjectId,
                 status, note, timestamp
          FROM attendance_logs WHERE user_id = ?
-         ORDER BY timestamp DESC LIMIT 250`
+         ORDER BY timestamp DESC LIMIT 500`
+      )
+      .all(userId);
+
+    const holidays = db
+      .prepare(
+        `SELECT id, date, label FROM holidays WHERE user_id = ? ORDER BY date ASC`
       )
       .all(userId);
 
@@ -250,6 +259,7 @@ export function createAppServer({ dbPath } = {}) {
       timeSlots,
       timetable,
       logs,
+      holidays,
       settings: {
         studentName: user.fullName,
         targetPercent: user.targetPercent,
@@ -269,6 +279,11 @@ export function createAppServer({ dbPath } = {}) {
       res.writeHead(204, corsHeaders);
       res.end();
       return;
+    }
+
+    // CSRF protection for state-changing API requests
+    if (pathname.startsWith('/api/') && !isSafeOrigin(req, ALLOWED_ORIGINS)) {
+      return sendJson(res, 403, { error: 'Forbidden: invalid request origin.' });
     }
 
     // Wrap sendJson locally via response header attachment when CORS applies
@@ -293,6 +308,16 @@ export function createAppServer({ dbPath } = {}) {
         const body = await readJsonBody(req);
         const email = sanitizeEmail(body.email);
         const password = String(body.password ?? '');
+
+        const ipLimit = checkRateLimit(`login:${getClientIp(req)}:${email}`, 12, 60 * 1000);
+        if (!ipLimit.allowed) {
+          return sendJson(
+            res,
+            429,
+            { error: `Too many login attempts. Please wait ${ipLimit.retryAfterSec}s and try again.` },
+            { 'Retry-After': String(ipLimit.retryAfterSec) }
+          );
+        }
 
         if (!email || !password) {
           return sendJson(res, 400, { error: 'Email and password are required.' });
@@ -320,6 +345,16 @@ export function createAppServer({ dbPath } = {}) {
       }
 
       if (method === 'POST' && pathname === '/api/auth/register') {
+        const regLimit = checkRateLimit(`register:${getClientIp(req)}`, 10, 60 * 1000);
+        if (!regLimit.allowed) {
+          return sendJson(
+            res,
+            429,
+            { error: `Too many signup attempts. Please wait ${regLimit.retryAfterSec}s.` },
+            { 'Retry-After': String(regLimit.retryAfterSec) }
+          );
+        }
+
         const body = await readJsonBody(req);
         const fullName = String(body.fullName ?? '').trim();
         const email = sanitizeEmail(body.email);
@@ -920,11 +955,124 @@ export function createAppServer({ dbPath } = {}) {
           return sendJson(res, 200, buildDashboardPayload(userId));
         }
 
+        // HOLIDAYS CRUD
+        if (method === 'POST' && pathname === '/api/me/holidays') {
+          const body = await readJsonBody(req);
+          const date = String(body.date ?? '').trim();
+          const label = String(body.label ?? 'Holiday').trim().slice(0, 60) || 'Holiday';
+          if (!/^\d{4}-\d{2}-\d{2}$/.test(date)) {
+            return sendJson(res, 400, { error: 'Valid date (YYYY-MM-DD) is required.' });
+          }
+          db.prepare(
+            `INSERT INTO holidays (id, user_id, date, label)
+             VALUES (?, ?, ?, ?)
+             ON CONFLICT(user_id, date) DO UPDATE SET label = excluded.label`
+          ).run(newId('hol'), userId, date, label);
+          return sendJson(res, 201, buildDashboardPayload(userId));
+        }
+
+        const holidayMatch = matchPath('/api/me/holidays/:holidayId', pathname);
+        if (holidayMatch && method === 'DELETE') {
+          const info = db
+            .prepare('DELETE FROM holidays WHERE id = ? AND user_id = ?')
+            .run(holidayMatch.holidayId, userId);
+          if (info.changes === 0) {
+            return sendJson(res, 404, { error: 'Holiday not found in your account.' });
+          }
+          return sendJson(res, 200, buildDashboardPayload(userId));
+        }
+
+        // CHANGE PASSWORD (verifies current password & revokes other sessions)
+        if (method === 'POST' && pathname === '/api/me/change-password') {
+          const body = await readJsonBody(req);
+          const currentPassword = String(body.currentPassword ?? '');
+          const newPassword = String(body.newPassword ?? '');
+          if (!currentPassword || newPassword.length < 8) {
+            return sendJson(res, 400, {
+              error: 'Current password and a new password (min 8 characters) are required.',
+            });
+          }
+          const userRow = db
+            .prepare('SELECT password_hash FROM users WHERE id = ?')
+            .get(userId);
+          if (!userRow || !verifyPassword(currentPassword, userRow.password_hash)) {
+            return sendJson(res, 401, { error: 'Current password is incorrect.' });
+          }
+          db.prepare('UPDATE users SET password_hash = ? WHERE id = ?').run(
+            hashPassword(newPassword),
+            userId
+          );
+          db.prepare('DELETE FROM sessions WHERE user_id = ? AND id != ?').run(
+            userId,
+            auth.sessionHash
+          );
+          return sendJson(res, 200, { ok: true });
+        }
+
+        // DELETE ACCOUNT (requires password confirmation, cascades all records)
+        if (method === 'DELETE' && pathname === '/api/me/account') {
+          const body = await readJsonBody(req);
+          const password = String(body.password ?? '');
+          const userRow = db
+            .prepare('SELECT password_hash FROM users WHERE id = ?')
+            .get(userId);
+          if (!userRow || !verifyPassword(password, userRow.password_hash)) {
+            return sendJson(res, 401, { error: 'Password is incorrect. Account was not deleted.' });
+          }
+          db.prepare('DELETE FROM users WHERE id = ?').run(userId);
+          return sendJson(res, 200, { ok: true }, { 'Set-Cookie': buildClearSessionCookie() });
+        }
+
+        // SERVER-SIDE OPTIONAL OCR (uses server GEMINI_API_KEY env var if configured)
+        if (method === 'POST' && pathname === '/api/me/scan-timetable') {
+          const serverKey = process.env.GEMINI_API_KEY;
+          if (!serverKey) {
+            return sendJson(res, 503, {
+              error: 'Server OCR key not configured. Add your own optional Gemini API key in Settings.',
+            });
+          }
+          const body = await readJsonBody(req);
+          const base64 = String(body.base64 ?? '');
+          const mimeType = String(body.mimeType ?? 'image/jpeg');
+          if (!base64) return sendJson(res, 400, { error: 'Image data is required.' });
+
+          const prompt = `Extract the weekly college class timetable from this image.
+Return ONLY valid JSON (no markdown fences) matching this schema:
+{
+  "slots": [{ "start": "09:00", "end": "10:00" }],
+  "schedule": { "Mon": ["SUB1", "SUB2", null], "Tue": [], "Wed": [], "Thu": [], "Fri": [], "Sat": [] }
+}
+Use short subject codes (max 8 chars, uppercase). Use null for free periods.`;
+
+          const apiRes = await fetch(
+            `https://generativelanguage.googleapis.com/v1beta/models/gemini-2.0-flash:generateContent?key=${encodeURIComponent(
+              serverKey
+            )}`,
+            {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify({
+                contents: [
+                  { parts: [{ text: prompt }, { inline_data: { mime_type: mimeType, data: base64 } }] },
+                ],
+              }),
+            }
+          );
+          if (!apiRes.ok) {
+            return sendJson(res, 502, { error: `OCR provider returned ${apiRes.status}.` });
+          }
+          const ocrJson = await apiRes.json();
+          const rawText = ocrJson?.candidates?.[0]?.content?.parts?.[0]?.text ?? '';
+          const cleaned = rawText.replace(/```json/gi, '').replace(/```/g, '').trim();
+          return sendJson(res, 200, JSON.parse(cleaned));
+        }
+
         if (method === 'POST' && pathname === '/api/me/reset') {
           db.prepare('DELETE FROM attendance_logs WHERE user_id = ?').run(userId);
           db.prepare('DELETE FROM timetable_entries WHERE user_id = ?').run(userId);
           db.prepare('DELETE FROM subjects WHERE user_id = ?').run(userId);
           db.prepare('DELETE FROM time_slots WHERE user_id = ?').run(userId);
+          db.prepare('DELETE FROM holidays WHERE user_id = ?').run(userId);
           return sendJson(res, 200, buildDashboardPayload(userId));
         }
 

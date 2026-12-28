@@ -239,7 +239,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                 <Bell className="mt-0.5 h-5 w-5 shrink-0 text-amber-600" />
                 <div>
                   <p className="text-sm font-bold text-ink">
-                    After-Class &ldquo;Did you attend?&rdquo; Ping
+                    Class Reminders
                   </p>
                   <p className="text-xs text-muted">
                     Browser notification reminders after scheduled lectures end.

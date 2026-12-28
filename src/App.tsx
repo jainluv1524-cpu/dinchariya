@@ -170,9 +170,9 @@ export function App() {
       const code = res.subjects.find((s) => s.id === subjectId)?.code ?? 'Class';
       const label =
         status === 'present'
-          ? 'Haan (Present)'
+          ? 'Present'
           : status === 'absent'
-            ? 'Nahi (Absent)'
+            ? 'Absent'
             : 'Cancelled';
       showToast(`${code} marked ${label}`, res.logId);
     } catch (err) {

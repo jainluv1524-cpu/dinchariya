@@ -7,7 +7,6 @@ import {
   Edit3,
   FileSpreadsheet,
   Plus,
-  ScanLine,
   Sparkles,
   Trash2,
   Upload,
@@ -550,12 +549,12 @@ Use short subject codes (max 8 chars, uppercase). Use null for free periods.`;
       {/* Header */}
       <div className="flex flex-col gap-3 sm:flex-row sm:items-end sm:justify-between">
         <div>
-          <p className="font-hand text-sm font-bold uppercase tracking-widest text-muted">
-            Day-Wise Schedule Builder · {totalWeeklyClasses} total classes/week
-          </p>
           <h1 className="font-hand text-3xl font-bold text-ink sm:text-4xl">
-            Har din ki <span className="highlighter">alag timing</span> &amp; classes set karo
+            Timetable
           </h1>
+          <p className="text-xs font-semibold text-muted">
+            {totalWeeklyClasses} {totalWeeklyClasses === 1 ? 'class' : 'classes'} per week
+          </p>
         </div>
         <div className="flex flex-wrap gap-2">
           <button
@@ -581,16 +580,12 @@ Use short subject codes (max 8 chars, uppercase). Use null for free periods.`;
       <section className="ink-card tape-strip p-5">
         <div className="grid gap-5 md:grid-cols-12 md:items-center">
           <div className="md:col-span-5">
-            <div className="inline-flex items-center gap-1.5 rounded-md border-2 border-ink bg-[#15803d] px-2.5 py-0.5 font-hand text-base font-bold text-white shadow-ink-sm">
-              <ScanLine className="h-4 w-4" />
-              <span>SCAN!</span>
-            </div>
-            <h2 className="mt-2 font-hand text-2xl font-bold text-ink">
-              Upload Timetable Photo
+            <h2 className="font-hand text-2xl font-bold text-ink">
+              Import from Photo
             </h2>
             <p className="mt-1 text-xs leading-relaxed text-muted">
-              Pin your timetable photo here while adding each day&apos;s exact classes &amp;
-              timings below — or add an optional Gemini API key in Settings for 1-click OCR.
+              Pin a timetable photo for reference while adding classes, or add an optional
+              Gemini API key in Settings for OCR.
             </p>
 
             <div className="mt-4 flex flex-wrap gap-2">

@@ -42,8 +42,8 @@ export const BrandLogo: React.FC<BrandLogoProps> = ({ compact = false }) => {
             <span className="font-deva font-bold text-ink">दिन</span>
             <span className="font-hand text-[22px] font-bold tracking-wide">Chariya</span>
           </div>
-          <p className="font-hand text-[12px] leading-none text-muted">
-            path to your daily rhythm
+          <p className="text-[10px] font-semibold uppercase tracking-wider leading-none text-muted">
+            Attendance Register
           </p>
         </div>
       )}

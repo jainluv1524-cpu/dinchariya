@@ -147,13 +147,12 @@ export const SubjectsView: React.FC<SubjectsViewProps> = ({
       {/* Header row */}
       <div className="flex flex-col gap-3 sm:flex-row sm:items-end sm:justify-between">
         <div>
-          <p className="font-hand text-sm font-bold uppercase tracking-widest text-muted">
-            1-Tap Verdict Engine
-          </p>
           <h1 className="font-hand text-3xl font-bold text-ink sm:text-4xl">
-            Kitni classes <span className="highlighter-mint">bunk</span> aur kitni{' '}
-            <span className="highlighter-coral">attend</span>?
+            Subjects
           </h1>
+          <p className="text-xs font-semibold text-muted">
+            Track attendance counts, thresholds, and safe skip margins per subject.
+          </p>
         </div>
         {!readOnly && (
           <button
@@ -362,12 +361,12 @@ export const SubjectsView: React.FC<SubjectsViewProps> = ({
                     <div>
                       <p className="font-hand text-xl font-bold leading-none">
                         {verdict.status === 'safe'
-                          ? 'BUNK MAAR SAKTE HO'
+                          ? 'Safe to skip'
                           : verdict.status === 'danger'
-                            ? `${target}% KE LIYE ATTEND KARO`
+                            ? `Attend to reach ${target}%`
                             : verdict.status === 'borderline'
-                              ? 'EDGE PE HO — MISS MAT KARO'
-                              : 'START TRACKING'}
+                              ? 'At threshold'
+                              : 'No classes yet'}
                       </p>
                       <p className="mt-1 text-[11px] font-semibold opacity-90">
                         {verdict.subtext}

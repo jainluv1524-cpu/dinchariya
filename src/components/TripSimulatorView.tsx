@@ -1,7 +1,6 @@
 import React, { useMemo, useState } from 'react';
 import {
   AlertTriangle,
-  Bus,
   CheckCircle2,
   CalendarRange,
 } from 'lucide-react';
@@ -160,31 +159,21 @@ export const TripSimulatorView: React.FC<TripSimulatorViewProps> = ({
       {/* Dramatic Trip Simulator Banner (inspired by the video's "sabse khatarnak: TRIP SIMULATOR") */}
       <div className="flex flex-col gap-3 sm:flex-row sm:items-end sm:justify-between">
         <div className="flex flex-col items-start">
-          <div className="inline-flex items-center gap-2">
-            <span className="font-hand text-sm font-bold italic text-sky-deep">
-              sabse khatarnak:
-            </span>
-            <span className="animate-bus inline-flex items-center gap-1 rounded-md border-2 border-ink bg-coral px-2 py-0.5 text-[11px] font-extrabold text-coral-deep shadow-ink-sm">
-              <Bus className="h-3.5 w-3.5" />
-              LIVE
-            </span>
-          </div>
-          <h1 className="mt-2.5 inline-block rounded-lg border-2 border-ink bg-[#1e242b] px-4 py-1 font-hand text-3xl font-bold uppercase tracking-wider text-highlight shadow-ink sm:text-4xl">
-            TRIP SIMULATOR
+          <h1 className="font-hand text-3xl font-bold text-ink sm:text-4xl">
+            Trip Simulator
           </h1>
-          <p className="mt-2.5 text-sm text-muted">
-            Ghar jaane se pehle hi dekh lo attendance kitni giregi — real timetable ke
-            hisaab se.
+          <p className="text-xs font-semibold text-muted">
+            Project attendance impact across a selected date range.
           </p>
         </div>
 
         {/* Preset pills */}
         <div className="flex flex-wrap gap-1.5">
           {[
-            { label: '2 din', days: 2 },
-            { label: '4 din ghar', days: 4 },
-            { label: '1 hafta', days: 7 },
-            { label: '10 din', days: 10 },
+            { label: '2 days', days: 2 },
+            { label: '4 days', days: 4 },
+            { label: '7 days', days: 7 },
+            { label: '10 days', days: 10 },
           ].map((preset) => (
             <button
               key={preset.days}
@@ -271,8 +260,8 @@ export const TripSimulatorView: React.FC<TripSimulatorViewProps> = ({
         {/* Big Before → After headline */}
         <div className="flex flex-col gap-4 sm:flex-row sm:items-end sm:justify-between">
           <div>
-            <p className="font-hand text-xl font-bold text-ink">
-              {tripDaysCount} din ghar gaye to:
+            <p className="text-xs font-bold uppercase tracking-wider text-muted">
+              Projected impact ({tripDaysCount} {tripDaysCount === 1 ? 'day' : 'days'})
             </p>
             <div className="mt-1 flex flex-wrap items-baseline gap-3">
               <span className="font-marker text-4xl font-bold text-muted sm:text-5xl">
@@ -305,12 +294,12 @@ export const TripSimulatorView: React.FC<TripSimulatorViewProps> = ({
               {dropsBelowTarget ? (
                 <>
                   <AlertTriangle className="h-4 w-4" />
-                  <span>{targetPercent}% line cross ho jayegi!</span>
+                  <span>Drops below {targetPercent}% target</span>
                 </>
               ) : (
                 <>
                   <CheckCircle2 className="h-4 w-4" />
-                  <span>Safe trip! {targetPercent}% bacha rahega</span>
+                  <span>Stays above {targetPercent}% target</span>
                 </>
               )}
             </div>
@@ -590,7 +579,7 @@ export const TripSimulatorView: React.FC<TripSimulatorViewProps> = ({
             Subject-by-Subject Recovery Plan
           </h3>
           <p className="text-xs text-muted">
-            Trip se wapas aane ke baad har subject ka exact haal.
+            Estimated attendance after projected absences.
           </p>
 
           <div className="mt-4 space-y-2.5">

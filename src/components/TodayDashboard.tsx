@@ -181,8 +181,8 @@ export const TodayDashboard: React.FC<TodayDashboardProps> = ({
       {/* Top greeting + quick stats row */}
       <div className="flex flex-col gap-3 sm:flex-row sm:items-end sm:justify-between">
         <div>
-          <p className="font-hand text-sm font-bold uppercase tracking-widest text-muted">
-            Attendance Register · {formatDateShort(todayISO)}
+          <p className="text-xs font-bold uppercase tracking-wider text-muted">
+            {formatDateShort(todayISO)}
             {user
               ? ` · ${user.rollNumber} · ${user.className}${
                   user.branch ? ` (${user.branch} Sem ${user.semester})` : ` (Sem ${user.semester})`
@@ -190,17 +190,16 @@ export const TodayDashboard: React.FC<TodayDashboardProps> = ({
               : ''}
           </p>
           <h1 className="font-hand text-3xl font-bold leading-tight text-ink sm:text-4xl">
-            Hey {studentName || 'Student'},{' '}
-            <span className="highlighter">aaj bunk</span> ya attend?
+            {studentName || 'Dashboard'}
           </h1>
         </div>
 
         <button
           type="button"
           onClick={() => onNavigate('trip')}
-          className="ink-btn inline-flex items-center gap-2 self-start bg-coral-soft px-3.5 py-2 text-xs font-extrabold text-coral-deep sm:self-auto"
+          className="ink-btn inline-flex items-center gap-2 self-start bg-note px-3.5 py-2 text-xs font-extrabold text-ink hover:bg-highlight sm:self-auto"
         >
-          <span>Ghar jaane se pehle Trip Sim check karo</span>
+          <span>Trip Simulator</span>
           <ArrowRight className="h-3.5 w-3.5" />
         </button>
       </div>
@@ -276,7 +275,7 @@ export const TodayDashboard: React.FC<TodayDashboardProps> = ({
                     className="ink-btn col-span-5 flex items-center justify-center gap-2 bg-mint py-3.5 font-hand text-2xl font-bold text-mint-deep hover:bg-[#b5e9c9]"
                   >
                     <Check className="h-5 w-5 stroke-[3]" />
-                    <span>HAAN</span>
+                    <span>Present</span>
                   </button>
                   <button
                     type="button"
@@ -291,7 +290,7 @@ export const TodayDashboard: React.FC<TodayDashboardProps> = ({
                     className="ink-btn col-span-5 flex items-center justify-center gap-2 bg-coral py-3.5 font-hand text-2xl font-bold text-coral-deep hover:bg-[#f8beba]"
                   >
                     <X className="h-5 w-5 stroke-[3]" />
-                    <span>NAHI</span>
+                    <span>Absent</span>
                   </button>
                   <button
                     type="button"
@@ -314,7 +313,7 @@ export const TodayDashboard: React.FC<TodayDashboardProps> = ({
                 {/* Live impact preview */}
                 <div className="mt-3 flex flex-wrap items-center justify-between gap-2 rounded-lg border border-dashed border-ink/30 bg-[#f9f7eb] px-3 py-2 text-xs">
                   <span>
-                    If <strong>HAAN</strong>:{' '}
+                    If <strong>Present</strong>:{' '}
                     <span className="font-bold text-mint-deep">
                       {formatPct(
                         calcPercentage(
@@ -326,7 +325,7 @@ export const TodayDashboard: React.FC<TodayDashboardProps> = ({
                   </span>
                   <span className="text-muted">•</span>
                   <span>
-                    If <strong>NAHI</strong>:{' '}
+                    If <strong>Absent</strong>:{' '}
                     <span className="font-bold text-coral-deep">
                       {formatPct(
                         calcPercentage(
@@ -457,15 +456,14 @@ export const TodayDashboard: React.FC<TodayDashboardProps> = ({
             </div>
             <div>
               <p className="font-hand text-lg font-bold leading-tight text-coral-deep">
-                {dangerSubjects[0].subject.code}{' '}
-                {formatPct(dangerSubjects[0].verdict.percent)} pe atka hai!
+                {dangerSubjects[0].subject.code} is below target (
+                {formatPct(dangerSubjects[0].verdict.percent)})
                 {dangerSubjects.length > 1
-                  ? ` (+${dangerSubjects.length - 1} aur subject alert)`
+                  ? ` · +${dangerSubjects.length - 1} more`
                   : ''}
               </p>
               <p className="text-xs font-medium text-ink/80">
-                {dangerSubjects[0].verdict.headline} — bunk maarne se pehle double check
-                kar lena.
+                {dangerSubjects[0].verdict.headline}
               </p>
             </div>
           </div>
@@ -474,7 +472,7 @@ export const TodayDashboard: React.FC<TodayDashboardProps> = ({
             onClick={onOpenShare}
             className="ink-btn shrink-0 bg-note px-3 py-1.5 text-xs font-extrabold text-ink hover:bg-highlight"
           >
-            Dost ko bhejo
+            Share
           </button>
         </section>
       )}
@@ -488,7 +486,7 @@ export const TodayDashboard: React.FC<TodayDashboardProps> = ({
               <Calendar className="h-4 w-4 text-ink" />
               <h3 className="font-hand text-2xl font-bold text-ink">
                 {selectedDay === getCurrentDayOrMon()
-                  ? 'Aaj Ki Classes'
+                  ? "Today's Classes"
                   : `${DAY_FULL[selectedDay]} Classes`}
               </h3>
             </div>
@@ -537,7 +535,7 @@ export const TodayDashboard: React.FC<TodayDashboardProps> = ({
           <div className="mt-4 space-y-2.5">
             {dayClasses.length === 0 ? (
               <div className="rounded-xl border-2 border-dashed border-ink/25 py-8 text-center text-sm text-muted">
-                Chhutti vibes! Is din koi class scheduled nahi hai.
+                No classes scheduled for {DAY_FULL[selectedDay]}.
               </div>
             ) : (
               dayClasses.map(({ entry, slot, subject }) => {
@@ -674,7 +672,7 @@ export const TodayDashboard: React.FC<TodayDashboardProps> = ({
               <div className="flex items-center gap-1.5">
                 <PenLine className="h-4 w-4 text-sky-deep" />
                 <h3 className="font-hand text-2xl font-bold text-ink">
-                  Bunk Ki Maths
+                  Attendance Calculator
                 </h3>
               </div>
               <button
@@ -687,7 +685,7 @@ export const TodayDashboard: React.FC<TodayDashboardProps> = ({
               </button>
             </div>
             <p className="mt-0.5 text-xs text-muted">
-              &ldquo;Bhai aaj chhodi to {targetPercent}% bachega ya nahi?&rdquo;
+              Simulate skipping upcoming classes against your {targetPercent}% target.
             </p>
 
             {/* Ruled scratchpad area */}
@@ -844,9 +842,9 @@ export const TodayDashboard: React.FC<TodayDashboardProps> = ({
                           }`}
                         >
                           {log.status === 'present'
-                            ? 'Haan'
+                            ? 'Present'
                             : log.status === 'absent'
-                              ? 'Nahi'
+                              ? 'Absent'
                               : 'Off'}
                         </span>
                         <button
@@ -913,7 +911,7 @@ export const TodayDashboard: React.FC<TodayDashboardProps> = ({
                       extraStatus === 'present' ? 'bg-mint text-mint-deep' : 'bg-white'
                     }`}
                   >
-                    Haan (Present)
+                    Present
                   </button>
                   <button
                     type="button"
@@ -922,7 +920,7 @@ export const TodayDashboard: React.FC<TodayDashboardProps> = ({
                       extraStatus === 'absent' ? 'bg-coral text-coral-deep' : 'bg-white'
                     }`}
                   >
-                    Nahi (Absent)
+                    Absent
                   </button>
                 </div>
               </div>

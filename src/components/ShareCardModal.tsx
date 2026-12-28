@@ -34,20 +34,14 @@ export const ShareCardModal: React.FC<ShareCardModalProps> = ({
   })[0];
 
   const shareText = [
-    `📓 DinChariya Attendance Report — ${studentName || 'Student'}`,
+    `DinChariya Attendance Summary — ${studentName || 'Student'}`,
     `Overall: ${formatPct(verdict.percent)} (${overall.present}/${overall.total}) | Target: ${targetPercent}%`,
-    verdict.status === 'safe'
-      ? `✅ ${verdict.headline}`
-      : verdict.status === 'danger'
-        ? `🚨 ${verdict.headline}`
-        : `⚠️ ${verdict.headline}`,
+    verdict.headline,
     lowestSubject
       ? `Lowest subject: ${lowestSubject.code} (${formatPct(
           lowestSubject.total > 0 ? (lowestSubject.present / lowestSubject.total) * 100 : 0
         )})`
       : '',
-    '',
-    'Track yours on DinChariya — path to your daily rhythm',
   ]
     .filter(Boolean)
     .join('\n');
@@ -89,14 +83,12 @@ export const ShareCardModal: React.FC<ShareCardModalProps> = ({
             <X className="h-4 w-4" />
           </button>
 
-          <p className="font-hand text-sm font-bold uppercase tracking-wider text-muted">
-            Us dost ko bhejo jiski attendance…
+          <h2 className="font-hand text-2xl font-bold text-ink">
+            Share Attendance Summary
+          </h2>
+          <p className="text-xs font-semibold text-muted">
+            Copy a formatted status snapshot for WhatsApp or chat.
           </p>
-          <div className="mt-1 inline-block -rotate-1 rounded-md border-2 border-ink bg-coral px-2.5 py-0.5 font-hand text-xl font-bold text-coral-deep shadow-ink-sm">
-            {verdict.percent < targetPercent
-              ? `Hamesha ${Math.floor(verdict.percent)}% pe atki rehti hai!`
-              : 'Abhi bhi safe zone mein hai!'}
-          </div>
 
           {/* Sticky note preview card */}
           <div className="mt-5 rounded-xl border-2 border-dashed border-ink/50 bg-[#f9f7ea] p-4">
@@ -159,7 +151,7 @@ export const ShareCardModal: React.FC<ShareCardModalProps> = ({
               className="ink-btn flex flex-1 items-center justify-center gap-2 bg-highlight py-2.5 text-sm font-extrabold text-ink"
             >
               {copied ? <Check className="h-4 w-4" /> : <Copy className="h-4 w-4" />}
-              {copied ? 'Copied for WhatsApp!' : 'Copy Report Text'}
+              {copied ? 'Copied' : 'Copy Summary'}
             </button>
             <button
               type="button"

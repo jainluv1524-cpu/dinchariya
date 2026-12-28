@@ -119,7 +119,7 @@ export function calculateBunkVerdict(
       canBunk: 0,
       mustAttend: 0,
       headline: 'No classes yet',
-      subtext: 'First class attend karo ya + tap karke log karo',
+      subtext: 'Log your first class to begin tracking',
     };
   }
 
@@ -135,8 +135,8 @@ export function calculateBunkVerdict(
         status: 'borderline',
         canBunk: 0,
         mustAttend: 0,
-        headline: 'Edge pe ho! 0 bunk',
-        subtext: `Agli class chhodi to ${formatPct(calcPercentage(present, total + 1))} ho jayegi`,
+        headline: 'At threshold (0 skips left)',
+        subtext: `Skipping the next class drops this to ${formatPct(calcPercentage(present, total + 1))}`,
       };
     }
     return {
@@ -145,8 +145,8 @@ export function calculateBunkVerdict(
       status: 'safe',
       canBunk,
       mustAttend: 0,
-      headline: `Bunk maar sakte ho: ${canBunk} class`,
-      subtext: `Iske baad bhi ${formatPct(calcPercentage(present, total + canBunk))} rahegi`,
+      headline: `Can skip ${canBunk} ${canBunk === 1 ? 'class' : 'classes'}`,
+      subtext: `Remains at ${formatPct(calcPercentage(present, total + canBunk))}`,
     };
   }
 
@@ -157,8 +157,8 @@ export function calculateBunkVerdict(
     status: 'danger',
     canBunk: 0,
     mustAttend,
-    headline: `${safeTarget}% ke liye attend karo: ${mustAttend} class`,
-    subtext: `Tab jakar ${formatPct(calcPercentage(present + mustAttend, total + mustAttend))} hogi`,
+    headline: `Attend next ${mustAttend} ${mustAttend === 1 ? 'class' : 'classes'}`,
+    subtext: `Reaches ${formatPct(calcPercentage(present + mustAttend, total + mustAttend))}`,
   };
 }
 

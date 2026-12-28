@@ -21,8 +21,8 @@ interface HeaderProps {
 }
 
 const NAV_ITEMS: { id: TabId; label: string; shortLabel: string; icon: React.ElementType }[] = [
-  { id: 'today', label: 'Aaj & Prompt', shortLabel: 'Today', icon: CheckSquare },
-  { id: 'subjects', label: 'Bunk Ki Maths', shortLabel: 'Subjects', icon: Calculator },
+  { id: 'today', label: 'Today', shortLabel: 'Today', icon: CheckSquare },
+  { id: 'subjects', label: 'Subjects', shortLabel: 'Subjects', icon: Calculator },
   { id: 'timetable', label: 'Timetable', shortLabel: 'Timetable', icon: CalendarDays },
   { id: 'trip', label: 'Trip Simulator', shortLabel: 'Trip Sim', icon: Bus },
 ];

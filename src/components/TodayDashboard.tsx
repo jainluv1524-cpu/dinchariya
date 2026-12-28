@@ -36,6 +36,7 @@ import {
   getOverallTotals,
   getTodayISO,
 } from '../utils/attendance';
+import { TargetCriteriaButton } from './TargetCriteriaButton';
 
 interface TodayDashboardProps {
   subjects: Subject[];
@@ -52,6 +53,7 @@ interface TodayDashboardProps {
     status: AttendanceStatus;
   }) => void;
   onUndoLog: (logId: string) => void;
+  onChangeTarget: (nextTarget: number) => void;
   onNavigate: (tab: TabId) => void;
   onOpenShare: () => void;
 }
@@ -66,6 +68,7 @@ export const TodayDashboard: React.FC<TodayDashboardProps> = ({
   user,
   onMarkClass,
   onUndoLog,
+  onChangeTarget,
   onNavigate,
   onOpenShare,
 }) => {
@@ -364,9 +367,11 @@ export const TodayDashboard: React.FC<TodayDashboardProps> = ({
               <span className="text-xs font-extrabold uppercase tracking-wider text-muted">
                 Overall Attendance
               </span>
-              <span className="rounded-md border border-ink/40 bg-[#f6f4e6] px-2 py-0.5 text-[11px] font-bold text-ink">
-                Target: {targetPercent}%
-              </span>
+              <TargetCriteriaButton
+                targetPercent={targetPercent}
+                onChangeTarget={onChangeTarget}
+                compact
+              />
             </div>
 
             <div className="mt-2 flex items-baseline gap-3">

@@ -16,11 +16,13 @@ import {
   calculateBunkVerdict,
   formatPct,
 } from '../utils/attendance';
+import { TargetCriteriaButton } from './TargetCriteriaButton';
 
 interface SubjectsViewProps {
   subjects: Subject[];
   targetPercent: number;
   readOnly?: boolean;
+  onChangeTarget: (nextTarget: number) => void;
   onAddSubject: (subject: Omit<Subject, 'id'>) => void;
   onUpdateSubject: (id: string, patch: Partial<Subject>) => void;
   onDeleteSubject: (id: string) => void;
@@ -40,6 +42,7 @@ export const SubjectsView: React.FC<SubjectsViewProps> = ({
   subjects,
   targetPercent,
   readOnly = false,
+  onChangeTarget,
   onAddSubject,
   onUpdateSubject,
   onDeleteSubject,
@@ -104,7 +107,7 @@ export const SubjectsView: React.FC<SubjectsViewProps> = ({
     const safePresent = Math.max(0, present);
     const safeTotal = Math.max(safePresent, total);
     const parsedTarget = customTarget.trim()
-      ? Math.min(99, Math.max(50, Number(customTarget) || targetPercent))
+      ? Math.min(99, Math.max(1, Number(customTarget) || targetPercent))
       : undefined;
 
     if (editing) {
@@ -155,14 +158,20 @@ export const SubjectsView: React.FC<SubjectsViewProps> = ({
           </p>
         </div>
         {!readOnly && (
-          <button
-            type="button"
-            onClick={openAdd}
-            className="ink-btn inline-flex items-center gap-1.5 self-start bg-highlight px-4 py-2 text-sm font-extrabold text-ink sm:self-auto"
-          >
-            <Plus className="h-4 w-4" />
-            Add Subject
-          </button>
+          <div className="flex flex-wrap items-center gap-2 self-start sm:self-auto">
+            <TargetCriteriaButton
+              targetPercent={targetPercent}
+              onChangeTarget={onChangeTarget}
+            />
+            <button
+              type="button"
+              onClick={openAdd}
+              className="ink-btn inline-flex items-center gap-1.5 bg-highlight px-4 py-2 text-sm font-extrabold text-ink"
+            >
+              <Plus className="h-4 w-4" />
+              Add Subject
+            </button>
+          </div>
         )}
       </div>
 
@@ -519,7 +528,7 @@ export const SubjectsView: React.FC<SubjectsViewProps> = ({
                   </label>
                   <input
                     type="number"
-                    min={50}
+                    min={1}
                     max={99}
                     value={customTarget}
                     onChange={(e) => setCustomTarget(e.target.value)}

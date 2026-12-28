@@ -452,7 +452,7 @@ export function createAppServer({ dbPath } = {}) {
               : current.semester;
           const targetPercent =
             body.targetPercent !== undefined
-              ? Math.min(99, Math.max(50, Math.round(Number(body.targetPercent) || current.targetPercent)))
+              ? Math.min(99, Math.max(1, Math.round(Number(body.targetPercent) || current.targetPercent)))
               : current.targetPercent;
 
           db.prepare(
@@ -475,7 +475,7 @@ export function createAppServer({ dbPath } = {}) {
           const total = Math.max(present, Math.floor(Number(body.total) || 0));
           const targetOverride =
             body.targetOverride !== undefined && body.targetOverride !== null && body.targetOverride !== ''
-              ? Math.min(99, Math.max(50, Math.round(Number(body.targetOverride))))
+              ? Math.min(99, Math.max(1, Math.round(Number(body.targetOverride))))
               : null;
 
           if (!code) return sendJson(res, 400, { error: 'Subject code is required.' });
@@ -530,7 +530,7 @@ export function createAppServer({ dbPath } = {}) {
               ? existing.target_override
               : body.targetOverride === null || body.targetOverride === ''
                 ? null
-                : Math.min(99, Math.max(50, Math.round(Number(body.targetOverride))));
+                : Math.min(99, Math.max(1, Math.round(Number(body.targetOverride))));
 
           db.prepare(
             `UPDATE subjects

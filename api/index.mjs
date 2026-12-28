@@ -471,7 +471,7 @@ export default async function handler(req, res) {
             : current.semester;
         const targetPercent =
           body.targetPercent !== undefined
-            ? Math.min(99, Math.max(50, Math.round(Number(body.targetPercent) || current.targetPercent)))
+            ? Math.min(99, Math.max(1, Math.round(Number(body.targetPercent) || current.targetPercent)))
             : current.targetPercent;
 
         await sql`
@@ -494,7 +494,7 @@ export default async function handler(req, res) {
         const total = Math.max(present, Math.floor(Number(body.total) || 0));
         const targetOverride =
           body.targetOverride !== undefined && body.targetOverride !== null && body.targetOverride !== ''
-            ? Math.min(99, Math.max(50, Math.round(Number(body.targetOverride))))
+            ? Math.min(99, Math.max(1, Math.round(Number(body.targetOverride))))
             : null;
 
         if (!code) return sendJson(res, 400, { error: 'Subject code is required.' });
@@ -549,7 +549,7 @@ export default async function handler(req, res) {
             ? existing.target_override
             : body.targetOverride === null || body.targetOverride === ''
               ? null
-              : Math.min(99, Math.max(50, Math.round(Number(body.targetOverride))));
+              : Math.min(99, Math.max(1, Math.round(Number(body.targetOverride))));
 
         await sql`
           UPDATE subjects

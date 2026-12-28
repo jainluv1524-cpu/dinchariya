@@ -73,7 +73,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
       className: className.trim() || user.className,
       branch: branch.trim().toUpperCase(),
       semester: Math.min(12, Math.max(1, Number(semester) || user.semester)),
-      targetPercent: Math.min(99, Math.max(50, targetPercent)),
+      targetPercent: Math.min(99, Math.max(1, targetPercent)),
     });
     setNotifMsg('Profile & target saved to your account!');
   };
@@ -204,10 +204,10 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
             <div className="mt-1.5 flex flex-wrap items-center gap-2">
               <input
                 type="number"
-                min={50}
+                min={1}
                 max={99}
                 value={targetPercent}
-                onChange={(e) => setTargetPercent(Math.min(99, Math.max(50, Number(e.target.value) || 75)))}
+                onChange={(e) => setTargetPercent(Math.min(99, Math.max(1, Number(e.target.value) || 75)))}
                 className="w-20 rounded-lg border-2 border-ink bg-white px-3 py-1.5 text-center text-sm font-extrabold"
               />
               {[65, 75, 80, 85].map((preset) => (

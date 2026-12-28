@@ -368,6 +368,12 @@ export function App() {
     }
   };
 
+  const handleChangeTarget = (nextTarget: number) => {
+    const clamped = Math.min(99, Math.max(1, Math.round(nextTarget)));
+    handleUpdateProfile({ targetPercent: clamped });
+    showToast(`Attendance requirement updated to ${clamped}%`);
+  };
+
   const handleReset = async () => {
     try {
       const res = await api.resetAccount();
@@ -490,6 +496,7 @@ export function App() {
             user={authUser}
             onMarkClass={handleMarkClass}
             onUndoLog={handleUndoLog}
+            onChangeTarget={handleChangeTarget}
             onNavigate={setActiveTab}
             onOpenShare={() => setShareOpen(true)}
           />
@@ -499,6 +506,7 @@ export function App() {
           <SubjectsView
             subjects={state.subjects}
             targetPercent={state.settings.targetPercent}
+            onChangeTarget={handleChangeTarget}
             onAddSubject={handleAddSubject}
             onUpdateSubject={handleUpdateSubject}
             onDeleteSubject={handleDeleteSubject}
@@ -528,6 +536,7 @@ export function App() {
             timetable={state.timetable}
             targetPercent={state.settings.targetPercent}
             includeSaturday={state.settings.includeSaturdayInTrip}
+            onChangeTarget={handleChangeTarget}
             onToggleSaturday={setIncludeSaturday}
           />
         )}

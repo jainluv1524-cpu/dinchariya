@@ -14,12 +14,14 @@ import {
   getTodayISO,
   simulateTrip,
 } from '../utils/attendance';
+import { TargetCriteriaButton } from './TargetCriteriaButton';
 
 interface TripSimulatorViewProps {
   subjects: Subject[];
   timetable: TimetableEntry[];
   targetPercent: number;
   includeSaturday: boolean;
+  onChangeTarget: (nextTarget: number) => void;
   onToggleSaturday: (val: boolean) => void;
 }
 
@@ -28,6 +30,7 @@ export const TripSimulatorView: React.FC<TripSimulatorViewProps> = ({
   timetable,
   targetPercent,
   includeSaturday,
+  onChangeTarget,
   onToggleSaturday,
 }) => {
   const today = getTodayISO();
@@ -167,8 +170,12 @@ export const TripSimulatorView: React.FC<TripSimulatorViewProps> = ({
           </p>
         </div>
 
-        {/* Preset pills */}
-        <div className="flex flex-wrap gap-1.5">
+        {/* Target + Preset pills */}
+        <div className="flex flex-wrap items-center gap-1.5">
+          <TargetCriteriaButton
+            targetPercent={targetPercent}
+            onChangeTarget={onChangeTarget}
+          />
           {[
             { label: '2 days', days: 2 },
             { label: '4 days', days: 4 },

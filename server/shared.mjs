@@ -4,8 +4,9 @@ export const VALID_SUBJECT_TYPES = new Set(['Lecture', 'Lab', 'Tutorial']);
 export const VALID_DAYS = new Set(['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat']);
 
 export const GEMINI_OCR_MODELS = [
-  'gemini-flash-latest',
+  'gemini-3.5-flash-lite',
   'gemini-flash-lite-latest',
+  'gemini-flash-latest',
   'gemini-3.8-flash',
 ];
 
@@ -50,6 +51,7 @@ async function resolveGeminiVisionModels(apiKey) {
           id.includes('computer-use') ||
           id.includes('gemma') ||
           id.includes('live') ||
+          id.includes('2.5-flash') ||
           id.includes('2.0-flash') ||
           id.includes('1.5-') ||
           id.includes('1.0-')
@@ -62,12 +64,13 @@ async function resolveGeminiVisionModels(apiKey) {
 
     // Prioritize fastest stable Flash models first
     const score = (id) => {
-      if (id === 'gemini-flash-lite-latest') return 0;
-      if (id === 'gemini-flash-latest') return 1;
-      if (/flash-lite/.test(id) && !/preview|exp/.test(id)) return 2;
-      if (/flash/.test(id) && !/preview|exp|image/.test(id)) return 3;
-      if (!/preview|exp/.test(id)) return 4;
-      return 5;
+      if (id === 'gemini-3.5-flash-lite') return 0;
+      if (id === 'gemini-flash-lite-latest') return 1;
+      if (id === 'gemini-flash-latest') return 2;
+      if (/flash-lite/.test(id) && !/preview|exp/.test(id)) return 3;
+      if (/flash/.test(id) && !/preview|exp|image/.test(id)) return 4;
+      if (!/preview|exp/.test(id)) return 5;
+      return 6;
     };
 
     valid.sort((a, b) => score(a) - score(b) || b.localeCompare(a));

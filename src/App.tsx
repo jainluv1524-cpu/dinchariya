@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
-import { Lock, RotateCcw, ShieldAlert } from 'lucide-react';
+import { Lock, RotateCcw, ShieldAlert, Smartphone, X } from 'lucide-react';
 import {
   AppState,
   AttendanceStatus,
@@ -22,6 +22,8 @@ import { SettingsModal } from './components/SettingsModal';
 import { ShareCardModal } from './components/ShareCardModal';
 import { AuthGate } from './components/AuthGate';
 import { Footer } from './components/Footer';
+import { InstallAppModal } from './components/InstallAppModal';
+import { useInstallPrompt } from './hooks/useInstallPrompt';
 
 const EMPTY_STATE: AppState = {
   subjects: [],
@@ -45,6 +47,35 @@ export function App() {
   const [activeTab, setActiveTab] = useState<TabId>('today');
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [shareOpen, setShareOpen] = useState(false);
+  const [installGuideOpen, setInstallGuideOpen] = useState(false);
+  const [installBannerDismissed, setInstallBannerDismissed] = useState(() => {
+    try {
+      return window.localStorage.getItem('dinchariya-install-dismissed') === '1';
+    } catch {
+      return false;
+    }
+  });
+  const { canNativeInstall, isInstalled, isIos, promptInstall } = useInstallPrompt();
+
+  const handleInstallClick = async () => {
+    if (canNativeInstall) {
+      const outcome = await promptInstall();
+      if (outcome === 'accepted') {
+        showToast('DinChariya shortcut added to your device!');
+      }
+      return;
+    }
+    setInstallGuideOpen(true);
+  };
+
+  const dismissInstallBanner = () => {
+    setInstallBannerDismissed(true);
+    try {
+      window.localStorage.setItem('dinchariya-install-dismissed', '1');
+    } catch {
+      // ignore storage failure
+    }
+  };
   const [toast, setToast] = useState<{ message: string; undoLogId?: string } | null>(null);
 
   const [includeSaturday, setIncludeSaturday] = useState(false);
@@ -751,6 +782,8 @@ export function App() {
         onSelectTab={setActiveTab}
         onOpenSettings={() => setSettingsOpen(true)}
         onOpenShare={() => setShareOpen(true)}
+        onInstallApp={handleInstallClick}
+        isAppInstalled={isInstalled}
         onLogout={handleLogout}
         studentName={authUser.fullName}
       />
@@ -766,6 +799,16 @@ export function App() {
         onStartEmpty={() => handleReset()}
         onChangePassword={handleChangePassword}
         onDeleteAccount={handleDeleteAccount}
+        isAppInstalled={isInstalled}
+        onInstallApp={handleInstallClick}
+      />
+
+      <InstallAppModal
+        open={installGuideOpen}
+        isIos={isIos}
+        canNativeInstall={canNativeInstall}
+        onNativeInstall={handleInstallClick}
+        onClose={() => setInstallGuideOpen(false)}
       />
 
       <ShareCardModal
@@ -775,6 +818,37 @@ export function App() {
         targetPercent={state.settings.targetPercent}
         subjects={state.subjects}
       />
+
+      {canNativeInstall && !installBannerDismissed && !toast && (
+        <div className="fixed bottom-[calc(74px+env(safe-area-inset-bottom))] left-1/2 z-40 w-[calc(100vw-1.5rem)] max-w-sm -translate-x-1/2 lg:bottom-6 lg:left-auto lg:right-6 lg:translate-x-0">
+          <div className="animate-pop flex items-center gap-2.5 rounded-xl border-2 border-ink bg-note px-3 py-2.5 shadow-ink">
+            <div className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg border-2 border-ink bg-highlight">
+              <Smartphone className="h-4 w-4 text-ink" />
+            </div>
+            <div className="min-w-0 flex-1">
+              <p className="truncate text-xs font-extrabold text-ink">Add shortcut</p>
+              <p className="truncate text-[10px] font-semibold text-muted">
+                Install DinChariya on your home screen
+              </p>
+            </div>
+            <button
+              type="button"
+              onClick={handleInstallClick}
+              className="ink-btn shrink-0 bg-mint px-2.5 py-1 text-[11px] font-extrabold text-mint-deep"
+            >
+              Add
+            </button>
+            <button
+              type="button"
+              onClick={dismissInstallBanner}
+              className="rounded p-1 text-muted hover:text-ink"
+              aria-label="Dismiss install prompt"
+            >
+              <X className="h-3.5 w-3.5" />
+            </button>
+          </div>
+        </div>
+      )}
 
       {toast && (
         <div className="fixed bottom-[calc(74px+env(safe-area-inset-bottom))] left-1/2 z-50 max-w-[calc(100vw-2rem)] -translate-x-1/2 lg:bottom-6">

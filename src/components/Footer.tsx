@@ -6,6 +6,8 @@ interface FooterProps {
   onSelectTab: (tab: TabId) => void;
   onOpenSettings: () => void;
   onOpenShare: () => void;
+  onInstallApp?: () => void;
+  isAppInstalled?: boolean;
   onLogout: () => void;
   studentName?: string;
 }
@@ -21,6 +23,8 @@ export const Footer: React.FC<FooterProps> = ({
   onSelectTab,
   onOpenSettings,
   onOpenShare,
+  onInstallApp,
+  isAppInstalled = false,
   onLogout,
   studentName,
 }) => {
@@ -89,6 +93,17 @@ export const Footer: React.FC<FooterProps> = ({
                   Share Attendance Summary
                 </button>
               </li>
+              {onInstallApp && !isAppInstalled && (
+                <li>
+                  <button
+                    type="button"
+                    onClick={onInstallApp}
+                    className="transition-colors hover:text-ink hover:underline"
+                  >
+                    Add to Home Screen
+                  </button>
+                </li>
+              )}
               <li>
                 <button
                   type="button"

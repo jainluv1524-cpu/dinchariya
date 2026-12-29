@@ -57,6 +57,8 @@ export function App() {
   const [obBranch, setObBranch] = useState('');
   const [obSem, setObSem] = useState('');
   const [obSaving, setObSaving] = useState(false);
+  const [obError, setObError] = useState<string | null>(null);
+  const [obSkipped, setObSkipped] = useState(false);
 
   const showToast = useCallback((message: string, undoLogId?: string) => {
     setToast({ message, undoLogId });
@@ -148,6 +150,8 @@ export function App() {
     setSettingsOpen(false);
     setShareOpen(false);
     setGeminiApiKey('');
+    setObSkipped(false);
+    setObError(null);
     window.history.replaceState({}, '', '/');
   };
 
@@ -472,18 +476,25 @@ export function App() {
     return <AuthGate onAuthenticated={handleAuthenticated} />;
   }
 
-  // 1-step profile completion for brand-new Google Sign-Up users
-  if (authUser.needsOnboarding) {
+  // 1-step profile completion for brand-new Google Sign-Up users (with inline error + Skip option!)
+  if (authUser.needsOnboarding && !obSkipped) {
     return (
       <div className="register-margin flex min-h-screen flex-col items-center px-4 py-8 sm:justify-center sm:py-12">
         <div className="ink-card tape-strip w-full max-w-md p-6 sm:p-7">
           <h1 className="font-hand text-3xl font-bold text-ink">Complete Your Profile</h1>
           <p className="mt-1 text-xs font-semibold text-muted">
-            Signed in as {authUser.fullName} ({authUser.email}). Enter your academic details to finish setup.
+            Signed in as {authUser.fullName} ({authUser.email}). Add your academic details or
+            skip and fill them later in Settings.
           </p>
+          {obError && (
+            <div className="mt-3 rounded-lg border-2 border-ink bg-coral-soft px-3 py-2 text-xs font-bold text-coral-deep">
+              {obError}
+            </div>
+          )}
           <form
             onSubmit={async (e) => {
               e.preventDefault();
+              setObError(null);
               setObSaving(true);
               try {
                 const res = await api.updateMySettings({
@@ -495,7 +506,7 @@ export function App() {
                 setAuthUser(res.user);
                 await loadDashboard(res.user);
               } catch (err) {
-                refreshAfterError(err);
+                setObError(err instanceof ApiError ? err.message : 'Could not save profile.');
               } finally {
                 setObSaving(false);
               }
@@ -559,7 +570,7 @@ export function App() {
                 />
               </div>
             </div>
-            <div className="flex gap-2 pt-1">
+            <div className="flex flex-col gap-2 pt-1 sm:flex-row">
               <button
                 type="submit"
                 disabled={obSaving}
@@ -569,12 +580,22 @@ export function App() {
               </button>
               <button
                 type="button"
-                onClick={handleLogout}
+                onClick={async () => {
+                  setObSkipped(true);
+                  await loadDashboard(authUser);
+                }}
                 className="ink-btn bg-white px-4 py-2.5 text-xs font-bold text-ink"
               >
-                Sign Out
+                Skip for now
               </button>
             </div>
+            <button
+              type="button"
+              onClick={handleLogout}
+              className="w-full text-center text-[11px] font-bold text-muted underline hover:text-coral-deep"
+            >
+              Sign Out
+            </button>
           </form>
         </div>
       </div>

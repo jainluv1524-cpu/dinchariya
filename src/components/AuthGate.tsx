@@ -29,6 +29,8 @@ export const AuthGate: React.FC<AuthGateProps> = ({ onAuthenticated }) => {
   const [googleClientId, setGoogleClientId] = useState('');
   const [googleReady, setGoogleReady] = useState(false);
   const googleBtnRef = useRef<HTMLDivElement>(null);
+  const onAuthRef = useRef(onAuthenticated);
+  onAuthRef.current = onAuthenticated;
 
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
@@ -67,7 +69,7 @@ export const AuthGate: React.FC<AuthGateProps> = ({ onAuthenticated }) => {
             setSubmitting(true);
             try {
               const res = await api.loginWithGoogle(response.credential);
-              onAuthenticated(res.user);
+              onAuthRef.current(res.user);
             } catch (err) {
               setError(
                 err instanceof ApiError ? err.message : 'Google sign-in failed.'
@@ -92,7 +94,7 @@ export const AuthGate: React.FC<AuthGateProps> = ({ onAuthenticated }) => {
     }, 200);
 
     return () => window.clearInterval(timer);
-  }, [googleClientId, mode, onAuthenticated]);
+  }, [googleClientId, mode]);
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();

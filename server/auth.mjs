@@ -117,7 +117,7 @@ export function isSafeOrigin(req, allowedOrigins = new Set()) {
 
   const origin = req.headers.origin;
   const referer = req.headers.referer;
-  const host = req.headers.host;
+  const host = req.headers['x-forwarded-host'] || req.headers.host;
 
   if (!origin && !referer) return true; // Non-browser / same-process CLI clients
 
@@ -126,7 +126,8 @@ export function isSafeOrigin(req, allowedOrigins = new Set()) {
     const parsed = new URL(candidate);
     if (origin && allowedOrigins.has(origin)) return true;
     if (!host) return true;
-    return parsed.host === host;
+    const hostVal = String(host).split(',')[0].trim();
+    return parsed.host === hostVal;
   } catch {
     return false;
   }

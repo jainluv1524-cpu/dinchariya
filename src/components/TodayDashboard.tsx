@@ -190,12 +190,15 @@ export const TodayDashboard: React.FC<TodayDashboardProps> = ({
       <div className="flex flex-col gap-3 sm:flex-row sm:items-end sm:justify-between">
         <div>
           <p className="text-xs font-bold uppercase tracking-wider text-muted">
-            {formatDateShort(todayISO)}
-            {user
-              ? ` · ${user.rollNumber} · ${user.className}${
-                  user.branch ? ` (${user.branch} Sem ${user.semester})` : ` (Sem ${user.semester})`
-                }`
-              : ''}
+            {[
+              formatDateShort(todayISO),
+              user?.rollNumber,
+              user?.className
+                ? `${user.className}${user.branch ? ` (${user.branch} Sem ${user.semester})` : ` (Sem ${user.semester})`}`
+                : '',
+            ]
+              .filter(Boolean)
+              .join(' · ')}
           </p>
           <h1 className="font-hand text-3xl font-bold leading-tight text-ink sm:text-4xl">
             {studentName || 'Dashboard'}

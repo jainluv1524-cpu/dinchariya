@@ -37,21 +37,21 @@ export const Header: React.FC<HeaderProps> = ({
 }) => {
   return (
     <>
-      {/* Top sticky header */}
+      {/* Top sticky header — spacious across 320px phones, tablets, and desktop */}
       <header className="sticky top-0 z-30 border-b-2 border-ink bg-[#f3f2ea]/95 backdrop-blur-sm">
-        <div className="mx-auto flex max-w-5xl items-center justify-between gap-2 px-3.5 py-2.5 sm:gap-3 sm:px-6">
+        <div className="mx-auto flex h-[56px] max-w-5xl items-center justify-between gap-2 px-3 sm:h-[62px] sm:gap-3 sm:px-6">
           <button
             type="button"
             onClick={() => onSelectTab('today')}
-            className="min-w-0 text-left focus:outline-none"
+            className="min-w-0 shrink-0 text-left focus:outline-none"
           >
             <BrandLogo />
           </button>
 
-          {/* Desktop tab navigation */}
+          {/* Desktop tab navigation (shown at lg+ so tablets never crowd) */}
           <nav
             aria-label="Primary Navigation"
-            className="hidden items-center gap-1.5 rounded-xl border-2 border-ink bg-note p-1 shadow-ink-sm md:flex"
+            className="hidden shrink-0 items-center gap-1 rounded-xl border-2 border-ink bg-note p-1 shadow-ink-sm lg:flex"
           >
             {NAV_ITEMS.map(({ id, label, icon: Icon }) => {
               const active = activeTab === id;
@@ -60,13 +60,13 @@ export const Header: React.FC<HeaderProps> = ({
                   key={id}
                   type="button"
                   onClick={() => onSelectTab(id)}
-                  className={`relative flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-sm font-bold transition-all ${
+                  className={`relative flex items-center gap-1.5 whitespace-nowrap rounded-lg px-3 py-1.5 text-sm font-bold transition-colors ${
                     active
-                      ? 'bg-highlight text-ink border-2 border-ink shadow-[1.5px_1.5px_0_#1d1f21]'
+                      ? 'border-2 border-ink bg-highlight text-ink shadow-[1.5px_1.5px_0_#1d1f21]'
                       : 'border-2 border-transparent text-muted hover:bg-black/5 hover:text-ink'
                   }`}
                 >
-                  <Icon className="h-4 w-4" />
+                  <Icon className="h-4 w-4 shrink-0" />
                   <span>{label}</span>
                   {id === 'subjects' && dangerCount > 0 && (
                     <span className="ml-0.5 inline-flex h-4 min-w-[16px] items-center justify-center rounded-full border border-ink bg-coral px-1 text-[10px] font-extrabold text-coral-deep">
@@ -78,47 +78,48 @@ export const Header: React.FC<HeaderProps> = ({
             })}
           </nav>
 
-          {/* Right action buttons */}
+          {/* Right action buttons (uniform compact touch targets on phones) */}
           <div className="flex shrink-0 items-center gap-1.5 sm:gap-2">
             <button
               type="button"
               onClick={onOpenShare}
-              className="ink-btn flex h-9 items-center gap-1.5 bg-note px-2.5 text-xs font-bold text-ink hover:bg-highlight sm:px-3 sm:text-sm"
-              title="Share attendance card"
+              className="ink-btn flex h-8 w-8 items-center justify-center gap-1.5 bg-note text-xs font-bold text-ink hover:bg-highlight sm:h-9 sm:w-auto sm:px-3 sm:text-sm"
+              title="Share attendance summary"
+              aria-label="Share attendance summary"
             >
-              <Share2 className="h-4 w-4" />
+              <Share2 className="h-4 w-4 shrink-0" />
               <span className="hidden sm:inline">Share</span>
             </button>
             <button
               type="button"
               onClick={onOpenSettings}
-              className="ink-btn flex h-9 w-9 items-center justify-center bg-note text-ink hover:bg-highlight"
+              className="ink-btn flex h-8 w-8 items-center justify-center bg-note text-ink hover:bg-highlight sm:h-9 sm:w-9"
               title="Settings"
               aria-label="Open settings"
             >
-              <Settings className="h-4 w-4" />
+              <Settings className="h-4 w-4 shrink-0" />
             </button>
             {onLogout && (
               <button
                 type="button"
                 onClick={onLogout}
-                className="ink-btn flex h-9 w-9 items-center justify-center bg-note text-ink hover:bg-coral-soft"
-                title="Logout"
-                aria-label="Logout"
+                className="ink-btn flex h-8 w-8 items-center justify-center bg-note text-ink hover:bg-coral-soft sm:h-9 sm:w-9"
+                title="Sign out"
+                aria-label="Sign out"
               >
-                <LogOut className="h-4 w-4" />
+                <LogOut className="h-4 w-4 shrink-0" />
               </button>
             )}
           </div>
         </div>
       </header>
 
-      {/* Mobile bottom tab bar */}
+      {/* Mobile & tablet bottom tab bar (native app style, clean icon pill indicator) */}
       <nav
         aria-label="Mobile Navigation"
-        className="fixed bottom-0 left-0 right-0 z-30 border-t-2 border-ink bg-note px-2 pb-[max(0.5rem,env(safe-area-inset-bottom))] pt-1.5 shadow-[0_-4px_12px_rgba(29,31,33,0.08)] md:hidden"
+        className="fixed bottom-0 left-0 right-0 z-30 border-t-2 border-ink bg-note pb-[env(safe-area-inset-bottom)] shadow-[0_-4px_16px_rgba(29,31,33,0.08)] lg:hidden"
       >
-        <div className="mx-auto grid max-w-md grid-cols-4 gap-1">
+        <div className="mx-auto grid h-[62px] max-w-lg grid-cols-4 items-stretch px-1.5 sm:px-3">
           {NAV_ITEMS.map(({ id, shortLabel, icon: Icon }) => {
             const active = activeTab === id;
             return (
@@ -126,21 +127,32 @@ export const Header: React.FC<HeaderProps> = ({
                 key={id}
                 type="button"
                 onClick={() => onSelectTab(id)}
-                className={`relative flex min-h-[48px] flex-col items-center justify-center gap-1 rounded-xl border-2 px-1 py-1.5 text-[11px] font-bold transition-colors ${
-                  active
-                    ? 'border-ink bg-highlight text-ink shadow-ink-sm'
-                    : 'border-transparent text-muted'
+                className={`group flex min-w-0 flex-col items-center justify-center gap-0.5 px-1 py-1.5 transition-colors focus:outline-none ${
+                  active ? 'text-ink' : 'text-muted hover:text-ink'
                 }`}
+                aria-current={active ? 'page' : undefined}
               >
-                <div className="relative">
-                  <Icon className="h-4 w-4" />
+                <span
+                  className={`relative flex h-7 w-12 items-center justify-center rounded-full border-2 transition-all sm:w-14 ${
+                    active
+                      ? 'border-ink bg-highlight shadow-[1.5px_1.5px_0_#1d1f21]'
+                      : 'border-transparent bg-transparent group-hover:bg-black/5'
+                  }`}
+                >
+                  <Icon className="h-[18px] w-[18px] shrink-0" strokeWidth={active ? 2.4 : 2} />
                   {id === 'subjects' && dangerCount > 0 && (
-                    <span className="absolute -right-2.5 -top-1.5 inline-flex h-4 min-w-[16px] items-center justify-center rounded-full border border-ink bg-coral px-1 text-[9px] font-extrabold text-coral-deep">
+                    <span className="absolute -right-1 -top-1.5 inline-flex h-4 min-w-[16px] items-center justify-center rounded-full border border-ink bg-coral px-1 text-[9px] font-extrabold leading-none text-coral-deep">
                       {dangerCount}
                     </span>
                   )}
-                </div>
-                <span className="leading-none">{shortLabel}</span>
+                </span>
+                <span
+                  className={`max-w-full truncate whitespace-nowrap text-[10px] leading-tight sm:text-[11px] ${
+                    active ? 'font-extrabold text-ink' : 'font-semibold text-muted'
+                  }`}
+                >
+                  {shortLabel}
+                </span>
               </button>
             );
           })}

@@ -489,7 +489,7 @@ export const TodayDashboard: React.FC<TodayDashboardProps> = ({
               onClick={() => onNavigate('subjects')}
               className="font-extrabold text-ink underline decoration-highlight decoration-2 underline-offset-2 hover:text-sky-deep"
             >
-              View all math →
+              View subjects →
             </button>
           </div>
         </section>

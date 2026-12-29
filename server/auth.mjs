@@ -127,7 +127,14 @@ export function isSafeOrigin(req, allowedOrigins = new Set()) {
     if (origin && allowedOrigins.has(origin)) return true;
     if (!host) return true;
     const hostVal = String(host).split(',')[0].trim();
-    return parsed.host === hostVal;
+    if (parsed.host === hostVal) return true;
+    // Allow loopback dev proxy mismatches (localhost vs 127.0.0.1) outside production
+    if (process.env.NODE_ENV !== 'production') {
+      const loopback = new Set(['localhost', '127.0.0.1', '[::1]']);
+      const reqHostOnly = hostVal.split(':')[0];
+      if (loopback.has(parsed.hostname) && loopback.has(reqHostOnly)) return true;
+    }
+    return false;
   } catch {
     return false;
   }

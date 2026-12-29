@@ -646,7 +646,7 @@ export function App() {
   }
 
   return (
-    <div className="register-margin flex min-h-screen flex-col overflow-x-clip pb-[68px] md:pb-0">
+    <div className="register-margin flex min-h-screen flex-col overflow-x-clip pb-[calc(64px+env(safe-area-inset-bottom))] lg:pb-0">
       <Header
         activeTab={activeTab}
         onSelectTab={setActiveTab}
@@ -748,7 +748,7 @@ export function App() {
       />
 
       {toast && (
-        <div className="fixed bottom-20 left-1/2 z-50 -translate-x-1/2 md:bottom-6">
+        <div className="fixed bottom-[calc(74px+env(safe-area-inset-bottom))] left-1/2 z-50 max-w-[calc(100vw-2rem)] -translate-x-1/2 lg:bottom-6">
           <div className="animate-pop flex items-center gap-3 rounded-xl border-2 border-ink bg-ink px-4 py-2.5 text-xs font-bold text-white shadow-ink">
             <span>{toast.message}</span>
             {toast.undoLogId && (

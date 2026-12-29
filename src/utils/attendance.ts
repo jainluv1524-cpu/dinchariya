@@ -162,6 +162,27 @@ export function calculateBunkVerdict(
   };
 }
 
+export function calculateStreak(logs: { date: string; status: string }[]): number {
+  if (logs.length === 0) return 0;
+  // Deduplicate by day: a day counts as "present streak" if it has >=1 present and 0 absent
+  const dayStatus = new Map<string, { hasP: boolean; hasA: boolean }>();
+  for (const l of logs) {
+    if (l.status === 'cancelled') continue;
+    const entry = dayStatus.get(l.date) ?? { hasP: false, hasA: false };
+    if (l.status === 'present') entry.hasP = true;
+    if (l.status === 'absent') entry.hasA = true;
+    dayStatus.set(l.date, entry);
+  }
+  const sortedDates = Array.from(dayStatus.keys()).sort((a, b) => b.localeCompare(a));
+  let streak = 0;
+  for (const date of sortedDates) {
+    const st = dayStatus.get(date)!;
+    if (st.hasA) break;
+    if (st.hasP) streak += 1;
+  }
+  return streak;
+}
+
 export function getOverallTotals(subjects: Subject[]): { present: number; total: number } {
   return subjects.reduce(
     (acc, s) => ({

@@ -30,6 +30,7 @@ import {
   DAYS,
   calcPercentage,
   calculateBunkVerdict,
+  calculateStreak,
   formatDateShort,
   formatPct,
   formatTime12h,
@@ -105,6 +106,7 @@ export const TodayDashboard: React.FC<TodayDashboardProps> = ({
     () => calculateBunkVerdict(overall.present, overall.total, targetPercent),
     [overall, targetPercent]
   );
+  const streakDays = useMemo(() => calculateStreak(logs), [logs]);
 
   // Determine which subjects are at or below target
   const dangerSubjects = useMemo(
@@ -480,9 +482,10 @@ export const TodayDashboard: React.FC<TodayDashboardProps> = ({
             </div>
           </div>
 
-          <div className="mt-4 flex items-center justify-between border-t border-dashed border-ink/20 pt-3 text-xs">
+          <div className="mt-4 flex flex-wrap items-center justify-between gap-2 border-t border-dashed border-ink/20 pt-3 text-xs">
             <span className="font-semibold text-muted">
-              {subjects.length} subjects tracked
+              {subjects.length} subjects
+              {streakDays > 0 ? ` · ${streakDays}-day streak` : ''}
             </span>
             <button
               type="button"

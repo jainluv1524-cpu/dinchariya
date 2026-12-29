@@ -1,6 +1,7 @@
 import React, { useMemo, useState } from 'react';
 import {
   Check,
+  Download,
   Edit3,
   Minus,
   Plus,
@@ -16,6 +17,7 @@ import {
   calculateBunkVerdict,
   formatPct,
 } from '../utils/attendance';
+import { downloadAttendanceCSV } from '../utils/csvExport';
 import { TargetCriteriaButton } from './TargetCriteriaButton';
 
 interface SubjectsViewProps {
@@ -183,6 +185,17 @@ export const SubjectsView: React.FC<SubjectsViewProps> = ({
               onChangeTarget={onChangeTarget}
               align="left"
             />
+            {subjects.length > 0 && (
+              <button
+                type="button"
+                onClick={() => downloadAttendanceCSV(subjects, targetPercent)}
+                className="ink-btn inline-flex items-center gap-1.5 bg-white px-3 py-2 text-xs font-extrabold text-ink"
+                title="Download CSV attendance report"
+              >
+                <Download className="h-4 w-4" />
+                CSV
+              </button>
+            )}
             <button
               type="button"
               onClick={openAdd}

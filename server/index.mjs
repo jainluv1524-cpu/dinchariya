@@ -4,11 +4,21 @@ import path from 'node:path';
 import { fileURLToPath, URL } from 'node:url';
 import { initDatabase, newId } from './db.mjs';
 import {
+  TIMETABLE_OCR_PROMPT,
+  VALID_COLORS,
+  VALID_DAYS,
+  VALID_STATUSES,
+  VALID_SUBJECT_TYPES,
+  clampTargetPercent,
+  formatTimeLabel,
+  matchPath,
+  sendPasswordResetEmail,
+} from './shared.mjs';
+import {
   GOOGLE_OAUTH_SENTINEL,
   SESSION_COOKIE_NAME,
   buildClearSessionCookie,
   buildSessionCookie,
-  checkRateLimit,
   generateSessionToken,
   getClientIp,
   getSessionExpiry,
@@ -84,21 +94,6 @@ function tryServeStatic(res, pathname) {
   return true;
 }
 
-const VALID_STATUSES = new Set(['present', 'absent', 'cancelled']);
-const VALID_COLORS = new Set(['sky', 'peach', 'mint', 'lavender', 'coral', 'highlight']);
-const VALID_SUBJECT_TYPES = new Set(['Lecture', 'Lab', 'Tutorial']);
-const VALID_DAYS = new Set(['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat']);
-
-function formatTimeLabel(hhmm) {
-  const [hStr, mStr] = String(hhmm).split(':');
-  let h = Number(hStr);
-  const m = Number(mStr) || 0;
-  if (!Number.isFinite(h)) return String(hhmm);
-  const suffix = h >= 12 ? 'PM' : 'AM';
-  h = h % 12 || 12;
-  return `${h}:${String(m).padStart(2, '0')} ${suffix}`;
-}
-
 function sendJson(res, status, payload, extraHeaders = {}) {
   const body = JSON.stringify(payload);
   res.writeHead(status, {
@@ -135,23 +130,28 @@ function readJsonBody(req) {
   });
 }
 
-function matchPath(pattern, pathname) {
-  const patParts = pattern.split('/').filter(Boolean);
-  const pathParts = pathname.split('/').filter(Boolean);
-  if (patParts.length !== pathParts.length) return null;
-  const params = {};
-  for (let i = 0; i < patParts.length; i += 1) {
-    if (patParts[i].startsWith(':')) {
-      params[patParts[i].slice(1)] = decodeURIComponent(pathParts[i]);
-    } else if (patParts[i] !== pathParts[i]) {
-      return null;
-    }
-  }
-  return params;
-}
-
 export function createAppServer({ dbPath } = {}) {
   const db = initDatabase(dbPath);
+
+function getDbRateLimit(bucketKey, maxAttempts, windowMs) {
+    const now = Date.now();
+    const row = db
+      .prepare('SELECT count, reset_at FROM rate_limits WHERE bucket_key = ?')
+      .get(bucketKey);
+    if (!row || row.reset_at <= now) {
+      db.prepare(
+        `INSERT INTO rate_limits (bucket_key, count, reset_at)
+         VALUES (?, 1, ?)
+         ON CONFLICT(bucket_key) DO UPDATE SET count = 1, reset_at = excluded.reset_at`
+      ).run(bucketKey, now + windowMs);
+      return { allowed: true, retryAfterSec: 0 };
+    }
+    if (row.count >= maxAttempts) {
+      return { allowed: false, retryAfterSec: Math.max(1, Math.ceil((row.reset_at - now) / 1000)) };
+    }
+    db.prepare('UPDATE rate_limits SET count = count + 1 WHERE bucket_key = ?').run(bucketKey);
+    return { allowed: true, retryAfterSec: 0 };
+  }
 
   function getSanitizedUser(userId) {
     const u = db
@@ -316,7 +316,7 @@ export function createAppServer({ dbPath } = {}) {
 
       // Google Sign-In / Sign-Up (verified server-side!)
       if (method === 'POST' && pathname === '/api/auth/google') {
-        const gLimit = checkRateLimit(`google:${getClientIp(req)}`, 15, 60 * 1000);
+        const gLimit = getDbRateLimit(`google:${getClientIp(req)}`, 15, 60 * 1000);
         if (!gLimit.allowed) {
           return sendJson(
             res,
@@ -387,7 +387,7 @@ export function createAppServer({ dbPath } = {}) {
         const email = sanitizeEmail(body.email);
         const password = String(body.password ?? '');
 
-        const ipLimit = checkRateLimit(`login:${getClientIp(req)}:${email}`, 12, 60 * 1000);
+        const ipLimit = getDbRateLimit(`login:${getClientIp(req)}:${email}`, 12, 60 * 1000);
         if (!ipLimit.allowed) {
           return sendJson(
             res,
@@ -423,7 +423,7 @@ export function createAppServer({ dbPath } = {}) {
       }
 
       if (method === 'POST' && pathname === '/api/auth/register') {
-        const regLimit = checkRateLimit(`register:${getClientIp(req)}`, 10, 60 * 1000);
+        const regLimit = getDbRateLimit(`register:${getClientIp(req)}`, 10, 60 * 1000);
         if (!regLimit.allowed) {
           return sendJson(
             res,
@@ -503,6 +503,82 @@ export function createAppServer({ dbPath } = {}) {
         return sendJson(res, 200, { ok: true }, { 'Set-Cookie': buildClearSessionCookie() });
       }
 
+      if (method === 'POST' && pathname === '/api/auth/forgot-password') {
+        const fpLimit = getDbRateLimit(`forgot:${getClientIp(req)}`, 5, 60 * 1000);
+        if (!fpLimit.allowed) {
+          return sendJson(
+            res,
+            429,
+            { error: `Too many requests. Wait ${fpLimit.retryAfterSec}s and try again.` },
+            { 'Retry-After': String(fpLimit.retryAfterSec) }
+          );
+        }
+        const body = await readJsonBody(req);
+        const email = sanitizeEmail(body.email);
+        if (!isValidEmail(email)) {
+          return sendJson(res, 400, { error: 'Please enter a valid email address.' });
+        }
+        if (!process.env.RESEND_API_KEY || !process.env.EMAIL_FROM) {
+          return sendJson(res, 503, {
+            error:
+              'Email reset is not configured yet (add RESEND_API_KEY and EMAIL_FROM in Vercel env vars, or sign in with Google).',
+          });
+        }
+        const userRow = db
+          .prepare('SELECT id, password_hash FROM users WHERE email = ?')
+          .get(email);
+        if (userRow && userRow.password_hash !== GOOGLE_OAUTH_SENTINEL) {
+          const rawToken = generateSessionToken();
+          const tokenHash = hashSessionToken(rawToken);
+          db.prepare('DELETE FROM password_resets WHERE user_id = ?').run(userRow.id);
+          db.prepare(
+            'INSERT INTO password_resets (token_hash, user_id, expires_at, created_at) VALUES (?, ?, ?, ?)'
+          ).run(tokenHash, userRow.id, Date.now() + 60 * 60 * 1000, Date.now());
+          const origin = req.headers.origin || `https://${req.headers.host || 'localhost'}`;
+          await sendPasswordResetEmail({
+            to: email,
+            resetUrl: `${origin}/?resetToken=${encodeURIComponent(rawToken)}`,
+          });
+        }
+        return sendJson(res, 200, {
+          ok: true,
+          message: 'If an email/password account exists, a reset link has been sent.',
+        });
+      }
+
+      if (method === 'POST' && pathname === '/api/auth/reset-password') {
+        const body = await readJsonBody(req);
+        const token = String(body.token ?? '');
+        const newPassword = String(body.newPassword ?? '');
+        if (!token || newPassword.length < 8) {
+          return sendJson(res, 400, {
+            error: 'Valid reset token and a new password (min 8 characters) are required.',
+          });
+        }
+        const tokenHash = hashSessionToken(token);
+        const row = db
+          .prepare('SELECT user_id, expires_at FROM password_resets WHERE token_hash = ?')
+          .get(tokenHash);
+        if (!row || row.expires_at < Date.now()) {
+          if (row) db.prepare('DELETE FROM password_resets WHERE token_hash = ?').run(tokenHash);
+          return sendJson(res, 400, { error: 'Reset link is invalid or expired.' });
+        }
+        db.exec('BEGIN');
+        try {
+          db.prepare('UPDATE users SET password_hash = ? WHERE id = ?').run(
+            hashPassword(newPassword),
+            row.user_id
+          );
+          db.prepare('DELETE FROM password_resets WHERE user_id = ?').run(row.user_id);
+          db.prepare('DELETE FROM sessions WHERE user_id = ?').run(row.user_id);
+          db.exec('COMMIT');
+        } catch (err) {
+          db.exec('ROLLBACK');
+          throw err;
+        }
+        return sendJson(res, 200, { ok: true });
+      }
+
       if (method === 'GET' && pathname === '/api/auth/me') {
         const auth = requireAuth(req, res);
         if (!auth) return;
@@ -565,7 +641,7 @@ export function createAppServer({ dbPath } = {}) {
               : current.semester;
           const targetPercent =
             body.targetPercent !== undefined
-              ? Math.min(99, Math.max(1, Math.round(Number(body.targetPercent) || current.targetPercent)))
+              ? clampTargetPercent(body.targetPercent, current.targetPercent)
               : current.targetPercent;
 
           db.prepare(
@@ -1119,14 +1195,6 @@ export function createAppServer({ dbPath } = {}) {
           const mimeType = String(body.mimeType ?? 'image/jpeg');
           if (!base64) return sendJson(res, 400, { error: 'Image data is required.' });
 
-          const prompt = `Extract the weekly college class timetable from this image.
-Return ONLY valid JSON (no markdown fences) matching this schema:
-{
-  "slots": [{ "start": "09:00", "end": "10:00" }],
-  "schedule": { "Mon": ["SUB1", "SUB2", null], "Tue": [], "Wed": [], "Thu": [], "Fri": [], "Sat": [] }
-}
-Use short subject codes (max 8 chars, uppercase). Use null for free periods.`;
-
           const apiRes = await fetch(
             `https://generativelanguage.googleapis.com/v1beta/models/gemini-2.0-flash:generateContent?key=${encodeURIComponent(
               serverKey
@@ -1136,7 +1204,7 @@ Use short subject codes (max 8 chars, uppercase). Use null for free periods.`;
               headers: { 'Content-Type': 'application/json' },
               body: JSON.stringify({
                 contents: [
-                  { parts: [{ text: prompt }, { inline_data: { mime_type: mimeType, data: base64 } }] },
+                  { parts: [{ text: TIMETABLE_OCR_PROMPT }, { inline_data: { mime_type: mimeType, data: base64 } }] },
                 ],
               }),
             }
@@ -1169,6 +1237,9 @@ Use short subject codes (max 8 chars, uppercase). Use null for free periods.`;
       }
       if (err && err.message === 'Invalid JSON body') {
         return sendJson(res, 400, { error: 'Invalid JSON request body.' });
+      }
+      if (err && typeof err.status === 'number' && err.status >= 400 && err.status < 600) {
+        return sendJson(res, err.status, { error: err.message || 'Request failed.' });
       }
       console.error('[API Error]', err);
       return sendJson(res, 500, { error: 'Internal server error.' });

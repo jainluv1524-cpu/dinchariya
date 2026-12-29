@@ -22,6 +22,7 @@ import {
 } from '../types';
 import { COLOR_STYLES, DAYS, DAY_FULL, formatTime12h } from '../utils/attendance';
 import { downloadTimetableICS } from '../utils/ics';
+import { runOnDeviceTimetableOcr } from '../utils/timetableOcr';
 import { api } from '../api/client';
 
 interface TimetableViewProps {
@@ -251,8 +252,8 @@ export const TimetableView: React.FC<TimetableViewProps> = ({
       setScanStatus({
         kind: 'info',
         text: geminiApiKey
-          ? 'Photo loaded! Click "Auto-Scan with AI" or add classes day-wise below.'
-          : 'Photo pinned! Add classes day-wise below while viewing it, or add an optional Gemini API key in Settings.',
+          ? 'Photo loaded! Click "Auto-Scan (AI)" or add classes day-wise below.'
+          : 'Photo loaded! Click "Auto-Scan (Free OCR)" to scan on-device — no API key needed.',
       });
     };
     reader.readAsDataURL(file);
@@ -310,8 +311,28 @@ Use short subject codes (max 8 chars, uppercase). Use null for free periods.`;
         const cleaned = rawText.replace(/```json/gi, '').replace(/```/g, '').trim();
         parsed = JSON.parse(cleaned);
       } else {
-        // Try optional server-side OCR key if host configured GEMINI_API_KEY
-        parsed = await api.scanTimetableServer(base64, scanMime);
+        // Try optional server-side AI OCR first; fall back automatically to FREE on-device Tesseract OCR!
+        try {
+          parsed = await api.scanTimetableServer(base64, scanMime);
+        } catch {
+          const ocr = await runOnDeviceTimetableOcr(scanImage, (_pct, label) => {
+            setScanStatus({ kind: 'info', text: label });
+          });
+          if (ocr.pasteText) {
+            setPasteText(ocr.pasteText);
+            setPasteOpen(true);
+            setScanStatus({
+              kind: 'success',
+              text: `Detected ${ocr.detectedClasses} classes across ${ocr.detectedDays} day(s) on-device! Review & click Import Timetable.`,
+            });
+          } else {
+            setScanStatus({
+              kind: 'info',
+              text: 'Could not detect a clear day-wise table. Try a sharper/cropped photo or add classes manually below.',
+            });
+          }
+          return;
+        }
       }
 
       const newSlots: TimeSlot[] = (parsed.slots ?? []).map((s, idx) => ({
@@ -618,8 +639,8 @@ Use short subject codes (max 8 chars, uppercase). Use null for free periods.`;
               Import from Photo
             </h2>
             <p className="mt-1 text-xs leading-relaxed text-muted">
-              Pin a timetable photo for reference while adding classes, or add an optional
-              Gemini API key in Settings for OCR.
+              Upload a timetable photo and click <strong>Auto-Scan</strong> (works free on-device,
+              no API key needed) — or add an optional Gemini key in Settings for AI extraction.
             </p>
 
             <div className="mt-4 flex flex-wrap gap-2">
@@ -640,7 +661,7 @@ Use short subject codes (max 8 chars, uppercase). Use null for free periods.`;
                   className="ink-btn inline-flex items-center gap-1.5 bg-sky px-3.5 py-2 text-xs font-extrabold text-sky-deep disabled:opacity-60"
                 >
                   <Sparkles className="h-4 w-4" />
-                  {isScanning ? 'Scanning...' : 'Auto-Scan with AI'}
+                  {isScanning ? 'Scanning...' : geminiApiKey ? 'Auto-Scan (AI)' : 'Auto-Scan (Free OCR)'}
                 </button>
               )}
 

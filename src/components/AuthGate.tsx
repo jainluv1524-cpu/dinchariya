@@ -25,7 +25,13 @@ interface AuthGateProps {
 }
 
 export const AuthGate: React.FC<AuthGateProps> = ({ onAuthenticated }) => {
-  const [mode, setMode] = useState<'login' | 'register'>('login');
+  const [mode, setMode] = useState<'login' | 'register' | 'forgot' | 'reset'>(() => {
+    const params = new URLSearchParams(window.location.search);
+    return params.get('resetToken') ? 'reset' : 'login';
+  });
+  const [resetToken] = useState(() =>
+    new URLSearchParams(window.location.search).get('resetToken') || ''
+  );
   const [googleClientId, setGoogleClientId] = useState('');
   const [googleReady, setGoogleReady] = useState(false);
   const googleBtnRef = useRef<HTMLDivElement>(null);
@@ -42,6 +48,7 @@ export const AuthGate: React.FC<AuthGateProps> = ({ onAuthenticated }) => {
 
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [infoMsg, setInfoMsg] = useState<string | null>(null);
 
   useEffect(() => {
     api
@@ -99,12 +106,13 @@ export const AuthGate: React.FC<AuthGateProps> = ({ onAuthenticated }) => {
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     setError(null);
+    setInfoMsg(null);
     setSubmitting(true);
     try {
       if (mode === 'login') {
         const res = await api.login(email, password);
         onAuthenticated(res.user);
-      } else {
+      } else if (mode === 'register') {
         const res = await api.register({
           fullName,
           email,
@@ -115,6 +123,15 @@ export const AuthGate: React.FC<AuthGateProps> = ({ onAuthenticated }) => {
           semester: Number(semester) || 1,
         });
         onAuthenticated(res.user);
+      } else if (mode === 'forgot') {
+        const res = await api.forgotPassword(email);
+        setInfoMsg(res.message);
+      } else if (mode === 'reset') {
+        await api.resetPassword(resetToken, password);
+        window.history.replaceState({}, '', '/');
+        setMode('login');
+        setPassword('');
+        setInfoMsg('Password updated. You can now sign in.');
       }
     } catch (err) {
       if (err instanceof ApiError) {
@@ -186,6 +203,12 @@ export const AuthGate: React.FC<AuthGateProps> = ({ onAuthenticated }) => {
             <div className="mt-4 flex items-start gap-2 rounded-lg border-2 border-ink bg-coral-soft px-3 py-2 text-xs font-bold text-coral-deep">
               <AlertCircle className="mt-0.5 h-4 w-4 shrink-0" />
               <span>{error}</span>
+            </div>
+          )}
+
+          {infoMsg && (
+            <div className="mt-4 rounded-lg border-2 border-ink bg-mint-soft px-3 py-2 text-xs font-bold text-mint-deep">
+              {infoMsg}
             </div>
           )}
 
@@ -265,36 +288,55 @@ export const AuthGate: React.FC<AuthGateProps> = ({ onAuthenticated }) => {
               </>
             )}
 
-            <div>
-              <label className="text-xs font-bold uppercase tracking-wider text-muted">
-                Email
-              </label>
-              <input
-                type="email"
-                required
-                autoComplete="email"
-                value={email}
-                onChange={(e) => setEmail(e.target.value)}
-                placeholder="you@college.edu"
-                className="mt-1 w-full rounded-lg border-2 border-ink bg-white px-3 py-2 text-sm font-semibold focus:outline-none focus:ring-2 focus:ring-highlight"
-              />
-            </div>
+            {mode !== 'reset' && (
+              <div>
+                <label className="text-xs font-bold uppercase tracking-wider text-muted">
+                  Email
+                </label>
+                <input
+                  type="email"
+                  required
+                  autoComplete="email"
+                  value={email}
+                  onChange={(e) => setEmail(e.target.value)}
+                  placeholder="you@college.edu"
+                  className="mt-1 w-full rounded-lg border-2 border-ink bg-white px-3 py-2 text-sm font-semibold focus:outline-none focus:ring-2 focus:ring-highlight"
+                />
+              </div>
+            )}
 
-            <div>
-              <label className="text-xs font-bold uppercase tracking-wider text-muted">
-                Password
-              </label>
-              <input
-                type="password"
-                required
-                minLength={mode === 'register' ? 8 : 1}
-                autoComplete={mode === 'login' ? 'current-password' : 'new-password'}
-                value={password}
-                onChange={(e) => setPassword(e.target.value)}
-                placeholder={mode === 'register' ? 'Min 8 characters' : '••••••••'}
-                className="mt-1 w-full rounded-lg border-2 border-ink bg-white px-3 py-2 text-sm font-semibold focus:outline-none focus:ring-2 focus:ring-highlight"
-              />
-            </div>
+            {mode !== 'forgot' && (
+              <div>
+                <div className="flex items-center justify-between">
+                  <label className="text-xs font-bold uppercase tracking-wider text-muted">
+                    {mode === 'reset' ? 'New Password' : 'Password'}
+                  </label>
+                  {mode === 'login' && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setMode('forgot');
+                        setError(null);
+                        setInfoMsg(null);
+                      }}
+                      className="text-[11px] font-bold text-sky-deep hover:underline"
+                    >
+                      Forgot password?
+                    </button>
+                  )}
+                </div>
+                <input
+                  type="password"
+                  required
+                  minLength={mode === 'register' || mode === 'reset' ? 8 : 1}
+                  autoComplete={mode === 'login' ? 'current-password' : 'new-password'}
+                  value={password}
+                  onChange={(e) => setPassword(e.target.value)}
+                  placeholder={mode === 'register' || mode === 'reset' ? 'Min 8 characters' : '••••••••'}
+                  className="mt-1 w-full rounded-lg border-2 border-ink bg-white px-3 py-2 text-sm font-semibold focus:outline-none focus:ring-2 focus:ring-highlight"
+                />
+              </div>
+            )}
 
             <button
               type="submit"
@@ -306,16 +348,35 @@ export const AuthGate: React.FC<AuthGateProps> = ({ onAuthenticated }) => {
                   <LogIn className="h-4 w-4" />
                   <span>{submitting ? 'Signing in...' : 'Sign In'}</span>
                 </>
-              ) : (
+              ) : mode === 'register' ? (
                 <>
                   <UserPlus className="h-4 w-4" />
                   <span>{submitting ? 'Creating account...' : 'Create My Register'}</span>
                 </>
+              ) : mode === 'forgot' ? (
+                <span>{submitting ? 'Sending...' : 'Send Reset Link'}</span>
+              ) : (
+                <span>{submitting ? 'Updating...' : 'Set New Password'}</span>
               )}
             </button>
+
+            {(mode === 'forgot' || mode === 'reset') && (
+              <button
+                type="button"
+                onClick={() => {
+                  setMode('login');
+                  setError(null);
+                  setInfoMsg(null);
+                  if (window.location.search) window.history.replaceState({}, '', '/');
+                }}
+                className="w-full text-center text-xs font-bold text-muted underline hover:text-ink"
+              >
+                Back to Sign In
+              </button>
+            )}
           </form>
 
-          {googleClientId && (
+          {googleClientId && (mode === 'login' || mode === 'register') && (
             <div className="mt-4">
               <div className="flex items-center gap-3 text-[11px] font-bold uppercase tracking-wider text-muted">
                 <div className="h-px flex-1 bg-ink/20" />

@@ -106,9 +106,9 @@ export const AttendanceCalendar: React.FC<AttendanceCalendarProps> = ({
   );
 
   return (
-    <div className="grid items-start gap-5 lg:grid-cols-12">
+    <div className="grid grid-cols-1 items-start gap-5 lg:grid-cols-12">
       {/* Monthly Grid */}
-      <section className="ink-card p-4 sm:p-5 lg:col-span-7">
+      <section className="ink-card min-w-0 p-4 sm:p-5 lg:col-span-7">
         <div className="flex items-center justify-between gap-2">
           <h3 className="font-hand text-2xl font-bold text-ink">{monthLabel}</h3>
           <div className="flex items-center gap-1.5">
@@ -213,7 +213,7 @@ export const AttendanceCalendar: React.FC<AttendanceCalendarProps> = ({
       </section>
 
       {/* Selected Day Panel */}
-      <section className="ink-card p-4 sm:p-5 lg:col-span-5">
+      <section className="ink-card min-w-0 p-4 sm:p-5 lg:col-span-5">
         <div className="flex items-center gap-2">
           <CalendarCheck2 className="h-4 w-4 text-ink" />
           <h3 className="font-hand text-2xl font-bold text-ink">

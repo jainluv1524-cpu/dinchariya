@@ -251,9 +251,9 @@ export const TodayDashboard: React.FC<TodayDashboardProps> = ({
       <>
 
       {/* Main grid: Hero Overall + "Did You Attend?" prompt */}
-      <div className="grid items-stretch gap-5 lg:grid-cols-12">
+      <div className="grid grid-cols-1 items-stretch gap-5 lg:grid-cols-12">
         {/* Left: Did You Attend? 1-Tap Prompt */}
-        <section className="ink-card tape-strip flex flex-col justify-between p-5 lg:col-span-7">
+        <section className="ink-card tape-strip flex min-w-0 flex-col justify-between p-4 sm:p-5 lg:col-span-7">
           <div>
             <div className="flex items-center justify-between gap-2">
               <div className="inline-flex items-center gap-1.5 rounded-full border-2 border-ink bg-highlight px-2.5 py-0.5 text-xs font-extrabold">
@@ -404,7 +404,7 @@ export const TodayDashboard: React.FC<TodayDashboardProps> = ({
         </section>
 
         {/* Right: Overall Register Card */}
-        <section className="ink-card flex flex-col justify-between p-5 lg:col-span-5">
+        <section className="ink-card flex min-w-0 flex-col justify-between p-4 sm:p-5 lg:col-span-5">
           <div>
             <div className="flex items-center justify-between">
               <span className="text-xs font-extrabold uppercase tracking-wider text-muted">
@@ -525,14 +525,14 @@ export const TodayDashboard: React.FC<TodayDashboardProps> = ({
         </section>
       )}
 
-      {/* Lower grid: Today's Timetable Timeline + Bunk Ki Maths Scratchpad */}
-      <div className="grid items-stretch gap-5 lg:grid-cols-12">
+      {/* Lower grid: Today's Timetable Timeline + Attendance Calculator Scratchpad */}
+      <div className="grid grid-cols-1 items-stretch gap-5 lg:grid-cols-12">
         {/* Today's Classes Timeline */}
-        <section className="ink-card p-5 lg:col-span-7">
+        <section className="ink-card min-w-0 p-4 sm:p-5 lg:col-span-7">
           <div className="flex flex-wrap items-center justify-between gap-2">
-            <div className="flex items-center gap-2">
-              <Calendar className="h-4 w-4 text-ink" />
-              <h3 className="font-hand text-2xl font-bold text-ink">
+            <div className="flex min-w-0 items-center gap-2">
+              <Calendar className="h-4 w-4 shrink-0 text-ink" />
+              <h3 className="truncate font-hand text-2xl font-bold text-ink">
                 {selectedDay === getCurrentDayOrMon()
                   ? "Today's Classes"
                   : `${DAY_FULL[selectedDay]} Classes`}
@@ -544,7 +544,7 @@ export const TodayDashboard: React.FC<TodayDashboardProps> = ({
                 setExtraSubjectId(subjects[0]?.id ?? '');
                 setExtraModalOpen(true);
               }}
-              className="ink-btn flex items-center gap-1 bg-highlight px-2.5 py-1 text-xs font-extrabold text-ink"
+              className="ink-btn flex shrink-0 items-center gap-1 whitespace-nowrap bg-highlight px-2.5 py-1 text-xs font-extrabold text-ink"
             >
               <Plus className="h-3.5 w-3.5" />
               Extra Class
@@ -634,11 +634,11 @@ export const TodayDashboard: React.FC<TodayDashboardProps> = ({
                             {formatPct(pct)}
                           </span>
                         </div>
-                        <p className="text-xs text-muted">{subject.name}</p>
+                        <p className="truncate text-xs text-muted">{subject.name}</p>
                       </div>
                     </div>
 
-                    <div className="flex items-center gap-1.5">
+                    <div className="flex shrink-0 items-center gap-1.5">
                       <button
                         type="button"
                         onClick={() =>
@@ -649,7 +649,7 @@ export const TodayDashboard: React.FC<TodayDashboardProps> = ({
                             status: 'present',
                           })
                         }
-                        className={`rounded-lg border-2 border-ink px-2.5 py-1 text-xs font-extrabold transition-all ${
+                        className={`min-h-[30px] min-w-[32px] rounded-lg border-2 border-ink px-2.5 py-1 text-xs font-extrabold transition-all ${
                           log?.status === 'present'
                             ? 'bg-[#1f9d55] text-white shadow-[1.5px_1.5px_0_#1d1f21]'
                             : 'bg-mint/60 text-mint-deep hover:bg-mint'
@@ -667,7 +667,7 @@ export const TodayDashboard: React.FC<TodayDashboardProps> = ({
                             status: 'absent',
                           })
                         }
-                        className={`rounded-lg border-2 border-ink px-2.5 py-1 text-xs font-extrabold transition-all ${
+                        className={`min-h-[30px] min-w-[32px] rounded-lg border-2 border-ink px-2.5 py-1 text-xs font-extrabold transition-all ${
                           log?.status === 'absent'
                             ? 'bg-[#cf2f25] text-white shadow-[1.5px_1.5px_0_#1d1f21]'
                             : 'bg-coral/60 text-coral-deep hover:bg-coral'
@@ -685,7 +685,7 @@ export const TodayDashboard: React.FC<TodayDashboardProps> = ({
                             status: 'cancelled',
                           })
                         }
-                        className={`rounded-lg border-2 border-ink px-2 py-1 text-xs font-bold transition-all ${
+                        className={`min-h-[30px] rounded-lg border-2 border-ink px-2 py-1 text-xs font-bold transition-all ${
                           log?.status === 'cancelled'
                             ? 'bg-ink text-white'
                             : 'bg-white text-muted hover:bg-black/5'
@@ -713,31 +713,31 @@ export const TodayDashboard: React.FC<TodayDashboardProps> = ({
           </div>
         </section>
 
-        {/* Right: Quick Bunk Ki Maths Scratchpad (iconic notebook paper card from video!) */}
-        <section className="ink-card tape-strip tape-strip-white flex flex-col justify-between bg-[#fffdf4] p-5 lg:col-span-5">
-          <div>
-            <div className="flex items-center justify-between">
-              <div className="flex items-center gap-1.5">
-                <PenLine className="h-4 w-4 text-sky-deep" />
-                <h3 className="font-hand text-2xl font-bold text-ink">
+        {/* Right: Quick Attendance Calculator Scratchpad */}
+        <section className="ink-card tape-strip tape-strip-white flex min-w-0 flex-col justify-between bg-[#fffdf4] p-4 sm:p-5 lg:col-span-5">
+          <div className="min-w-0">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="flex min-w-0 items-center gap-1.5">
+                <PenLine className="h-4 w-4 shrink-0 text-sky-deep" />
+                <h3 className="font-hand text-2xl font-bold leading-tight text-ink">
                   Attendance Calculator
                 </h3>
               </div>
               <button
                 type="button"
                 onClick={loadOverallIntoScratchpad}
-                className="inline-flex items-center gap-1 rounded-md border border-ink/30 bg-sky/40 px-2 py-0.5 text-[11px] font-bold text-sky-deep hover:bg-sky"
+                className="inline-flex shrink-0 items-center gap-1 whitespace-nowrap rounded-md border border-ink/30 bg-sky/40 px-2 py-1 text-[11px] font-bold text-sky-deep hover:bg-sky"
               >
                 <Sparkles className="h-3 w-3" />
                 Use my data
               </button>
             </div>
-            <p className="mt-0.5 text-xs text-muted">
+            <p className="mt-1 text-xs text-muted">
               Simulate skipping upcoming classes against your {targetPercent}% target.
             </p>
 
             {/* Ruled scratchpad area */}
-            <div className="mt-4 space-y-3 rounded-xl border-2 border-ink/20 bg-[repeating-linear-gradient(to_bottom,#fffef9_0px,#fffef9_31px,#d9dfd3_32px)] p-4 font-hand text-xl text-ink">
+            <div className="mt-4 space-y-3 rounded-xl border-2 border-ink/20 bg-[repeating-linear-gradient(to_bottom,#fffef9_0px,#fffef9_31px,#d9dfd3_32px)] p-3 font-hand text-lg text-ink sm:p-4 sm:text-xl">
               <div className="flex items-center justify-between">
                 <span>present:</span>
                   <div className="flex items-center gap-2">
@@ -808,15 +808,15 @@ export const TodayDashboard: React.FC<TodayDashboardProps> = ({
                   </span>
                 </div>
 
-                <div className="mt-1 flex items-center justify-between">
-                  <span className="flex items-center gap-1.5">
+                <div className="mt-1 flex flex-wrap items-center justify-between gap-2">
+                  <span className="flex flex-wrap items-center gap-1.5">
                     {calcPresent}/{calcTotal + calcSkip} =
-                    <span className="inline-flex items-center rounded border border-ink/30 bg-white px-1.5 text-xs font-sans font-bold text-muted">
-                      bunk {calcSkip}
+                    <span className="inline-flex items-center rounded border border-ink/30 bg-white px-1.5 font-sans text-[11px] font-bold text-muted">
+                      skip {calcSkip}
                     </span>
                   </span>
                   <span
-                    className={`rounded-full border-2 px-2 py-0.5 font-marker text-2xl font-bold ${
+                    className={`rounded-full border-2 px-2 py-0.5 font-marker text-xl font-bold sm:text-2xl ${
                       scratchAfterPct < targetPercent
                         ? 'border-coral-deep bg-coral/40 text-coral-deep'
                         : 'border-mint-deep bg-mint/40 text-mint-deep'
@@ -829,9 +829,9 @@ export const TodayDashboard: React.FC<TodayDashboardProps> = ({
             </div>
 
             {/* Skip stepper */}
-            <div className="mt-3 flex items-center justify-between gap-2">
-              <span className="text-xs font-bold text-muted">Simulate bunking:</span>
-              <div className="flex gap-1">
+            <div className="mt-3 flex flex-wrap items-center justify-between gap-2">
+              <span className="text-xs font-bold text-muted">Simulate skipping:</span>
+              <div className="flex flex-wrap gap-1">
                 {[1, 2, 3, 5].map((n) => (
                   <button
                     key={n}
@@ -847,7 +847,7 @@ export const TodayDashboard: React.FC<TodayDashboardProps> = ({
               </div>
             </div>
 
-            <div className="mt-3 rounded-lg border border-ink/20 bg-white px-3 py-2 text-xs font-semibold text-ink">
+            <div className="mt-3 break-words rounded-lg border border-ink/20 bg-white px-3 py-2 text-xs font-semibold text-ink">
               {scratchVerdict.headline} —{' '}
               <span className="text-muted">{scratchVerdict.subtext}</span>
             </div>

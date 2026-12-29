@@ -502,9 +502,9 @@ export const TripSimulatorView: React.FC<TripSimulatorViewProps> = ({
       </section>
 
       {/* Bottom split: Day-by-Day Toggle + Subject Recovery Plan */}
-      <div className="grid gap-5 lg:grid-cols-12">
+      <div className="grid grid-cols-1 gap-5 lg:grid-cols-12">
         {/* Day-by-Day Breakdown */}
-        <section className="ink-card p-5 lg:col-span-6">
+        <section className="ink-card min-w-0 p-4 sm:p-5 lg:col-span-6">
           <div className="flex items-center gap-2">
             <CalendarRange className="h-4 w-4 text-ink" />
             <h3 className="font-hand text-2xl font-bold text-ink">Day-by-Day Impact</h3>
@@ -603,7 +603,7 @@ export const TripSimulatorView: React.FC<TripSimulatorViewProps> = ({
         </section>
 
         {/* Subject Recovery Plan */}
-        <section className="ink-card p-5 lg:col-span-6">
+        <section className="ink-card min-w-0 p-4 sm:p-5 lg:col-span-6">
           <h3 className="font-hand text-2xl font-bold text-ink">
             Subject-by-Subject Recovery Plan
           </h3>

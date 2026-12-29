@@ -612,8 +612,8 @@ Use short subject codes (max 8 chars, uppercase). Use null for free periods.`;
 
       {/* Photo Scanner Banner Card */}
       <section className="ink-card tape-strip p-5">
-        <div className="grid gap-5 md:grid-cols-12 md:items-center">
-          <div className="md:col-span-5">
+        <div className="grid grid-cols-1 gap-5 md:grid-cols-12 md:items-center">
+          <div className="min-w-0 md:col-span-5">
             <h2 className="font-hand text-2xl font-bold text-ink">
               Import from Photo
             </h2>

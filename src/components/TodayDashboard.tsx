@@ -57,6 +57,12 @@ interface TodayDashboardProps {
     status: AttendanceStatus;
   }) => void;
   onUndoLog: (logId: string) => void;
+  onMarkDayBulk: (
+    date: string,
+    status: AttendanceStatus,
+    entries: { subjectId: string; slotId: string }[]
+  ) => void;
+  onClearDay: (date: string, slotIds?: string[]) => void;
   onChangeTarget: (nextTarget: number) => void;
   onNavigate: (tab: TabId) => void;
   onOpenShare: () => void;
@@ -73,6 +79,8 @@ export const TodayDashboard: React.FC<TodayDashboardProps> = ({
   user,
   onMarkClass,
   onUndoLog,
+  onMarkDayBulk,
+  onClearDay,
   onChangeTarget,
   onNavigate,
   onOpenShare,
@@ -248,6 +256,8 @@ export const TodayDashboard: React.FC<TodayDashboardProps> = ({
           holidays={holidays}
           onMarkClass={onMarkClass}
           onUndoLog={onUndoLog}
+          onMarkDayBulk={onMarkDayBulk}
+          onClearDay={onClearDay}
         />
       ) : (
       <>
@@ -582,6 +592,62 @@ export const TodayDashboard: React.FC<TodayDashboardProps> = ({
               );
             })}
           </div>
+
+          {dayClasses.length > 0 && selectedDay === getCurrentDayOrMon() && (
+            <div className="mt-3 flex flex-wrap items-center gap-1.5 border-b border-dashed border-ink/20 pb-3">
+              <button
+                type="button"
+                onClick={() =>
+                  onMarkDayBulk(
+                    todayISO,
+                    'present',
+                    dayClasses.map((c) => ({ subjectId: c.subject.id, slotId: c.entry.slotId }))
+                  )
+                }
+                className="inline-flex items-center gap-1 rounded-lg border-2 border-ink bg-mint px-2.5 py-1 text-[11px] font-extrabold text-mint-deep shadow-[1px_1px_0_#1d1f21] active:translate-x-[1px] active:translate-y-[1px] active:shadow-none"
+              >
+                <Check className="h-3 w-3" />
+                All Present
+              </button>
+              <button
+                type="button"
+                onClick={() =>
+                  onMarkDayBulk(
+                    todayISO,
+                    'absent',
+                    dayClasses.map((c) => ({ subjectId: c.subject.id, slotId: c.entry.slotId }))
+                  )
+                }
+                className="inline-flex items-center gap-1 rounded-lg border-2 border-ink bg-coral px-2.5 py-1 text-[11px] font-extrabold text-coral-deep shadow-[1px_1px_0_#1d1f21] active:translate-x-[1px] active:translate-y-[1px] active:shadow-none"
+              >
+                <X className="h-3 w-3" />
+                All Absent
+              </button>
+              <button
+                type="button"
+                onClick={() =>
+                  onMarkDayBulk(
+                    todayISO,
+                    'cancelled',
+                    dayClasses.map((c) => ({ subjectId: c.subject.id, slotId: c.entry.slotId }))
+                  )
+                }
+                className="inline-flex items-center gap-1 rounded-lg border-2 border-ink/40 bg-[#dfe1e6] px-2.5 py-1 text-[11px] font-bold text-[#3f444c] hover:border-ink"
+              >
+                College Off
+              </button>
+              {todayLogBySlot.size > 0 && (
+                <button
+                  type="button"
+                  onClick={() => onClearDay(todayISO)}
+                  className="ml-auto inline-flex items-center gap-1 rounded-lg border-2 border-ink/30 bg-white px-2.5 py-1 text-[11px] font-bold text-muted hover:border-ink hover:text-coral-deep"
+                >
+                  <RotateCcw className="h-3 w-3" />
+                  Clear All
+                </button>
+              )}
+            </div>
+          )}
 
           <div className="mt-4 space-y-2.5">
             {dayClasses.length === 0 ? (

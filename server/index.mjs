@@ -739,6 +739,117 @@ function getDbRateLimit(bucketKey, maxAttempts, windowMs) {
           return sendJson(res, 200, { ...buildDashboardPayload(userId), logId });
         }
 
+        // BULK MARK ALL CLASSES FOR A DATE (atomic + IDOR-safe)
+        if (method === 'POST' && pathname === '/api/me/attendance/bulk') {
+          const body = await readJsonBody(req);
+          const date = String(body.date ?? '');
+          const status = String(body.status ?? '');
+          const entries = Array.isArray(body.entries) ? body.entries : [];
+
+          if (!/^\d{4}-\d{2}-\d{2}$/.test(date) || !VALID_STATUSES.has(status) || entries.length === 0 || entries.length > 30) {
+            return sendJson(res, 400, { error: 'Valid date, status, and 1-30 class entries are required.' });
+          }
+
+          const cleanEntries = [];
+          const seenSlots = new Set();
+          for (const raw of entries) {
+            const subjectId = String(raw?.subjectId ?? '');
+            const slotId = String(raw?.slotId ?? '');
+            if (!subjectId || !slotId || seenSlots.has(slotId)) continue;
+            seenSlots.add(slotId);
+            if (!db.prepare('SELECT 1 FROM subjects WHERE id = ? AND user_id = ?').get(subjectId, userId)) {
+              return sendJson(res, 403, { error: 'Forbidden: subject does not belong to your account.' });
+            }
+            cleanEntries.push({ subjectId, slotId });
+          }
+          if (cleanEntries.length === 0) {
+            return sendJson(res, 400, { error: 'No valid class entries provided.' });
+          }
+
+          const now = Date.now();
+          db.exec('BEGIN');
+          try {
+            for (const { subjectId, slotId } of cleanEntries) {
+              const existing = db
+                .prepare('SELECT * FROM attendance_logs WHERE user_id = ? AND date = ? AND slot_id = ?')
+                .get(userId, date, slotId);
+              if (existing) {
+                if (existing.status === 'present') {
+                  db.prepare(
+                    'UPDATE subjects SET present_count = MAX(0, present_count - 1), total_count = MAX(0, total_count - 1) WHERE id = ? AND user_id = ?'
+                  ).run(existing.subject_id, userId);
+                } else if (existing.status === 'absent') {
+                  db.prepare(
+                    'UPDATE subjects SET total_count = MAX(0, total_count - 1) WHERE id = ? AND user_id = ?'
+                  ).run(existing.subject_id, userId);
+                }
+                db.prepare('DELETE FROM attendance_logs WHERE id = ? AND user_id = ?').run(existing.id, userId);
+              }
+
+              if (status === 'present') {
+                db.prepare(
+                  'UPDATE subjects SET present_count = present_count + 1, total_count = total_count + 1 WHERE id = ? AND user_id = ?'
+                ).run(subjectId, userId);
+              } else if (status === 'absent') {
+                db.prepare(
+                  'UPDATE subjects SET total_count = total_count + 1 WHERE id = ? AND user_id = ?'
+                ).run(subjectId, userId);
+              }
+
+              db.prepare(
+                'INSERT INTO attendance_logs (id, user_id, subject_id, date, slot_id, status, note, timestamp) VALUES (?, ?, ?, ?, ?, ?, ?, ?)'
+              ).run(newId('log'), userId, subjectId, date, slotId, status, null, now);
+            }
+            db.exec('COMMIT');
+          } catch (err) {
+            db.exec('ROLLBACK');
+            throw err;
+          }
+
+          return sendJson(res, 200, buildDashboardPayload(userId));
+        }
+
+        // CLEAR ALL ATTENDANCE MARKS FOR A DATE (atomic + IDOR-safe)
+        if (method === 'POST' && pathname === '/api/me/attendance/clear-day') {
+          const body = await readJsonBody(req);
+          const date = String(body.date ?? '');
+          if (!/^\d{4}-\d{2}-\d{2}$/.test(date)) {
+            return sendJson(res, 400, { error: 'Valid date (YYYY-MM-DD) is required.' });
+          }
+          const slotFilter = Array.isArray(body.slotIds) && body.slotIds.length > 0
+            ? new Set(body.slotIds.map((s) => String(s)))
+            : null;
+
+          const dayLogs = db
+            .prepare('SELECT * FROM attendance_logs WHERE user_id = ? AND date = ?')
+            .all(userId, date)
+            .filter((l) => !slotFilter || slotFilter.has(l.slot_id));
+
+          if (dayLogs.length > 0) {
+            db.exec('BEGIN');
+            try {
+              for (const existing of dayLogs) {
+                if (existing.status === 'present') {
+                  db.prepare(
+                    'UPDATE subjects SET present_count = MAX(0, present_count - 1), total_count = MAX(0, total_count - 1) WHERE id = ? AND user_id = ?'
+                  ).run(existing.subject_id, userId);
+                } else if (existing.status === 'absent') {
+                  db.prepare(
+                    'UPDATE subjects SET total_count = MAX(0, total_count - 1) WHERE id = ? AND user_id = ?'
+                  ).run(existing.subject_id, userId);
+                }
+                db.prepare('DELETE FROM attendance_logs WHERE id = ? AND user_id = ?').run(existing.id, userId);
+              }
+              db.exec('COMMIT');
+            } catch (err) {
+              db.exec('ROLLBACK');
+              throw err;
+            }
+          }
+
+          return sendJson(res, 200, buildDashboardPayload(userId));
+        }
+
         const logMatch = matchPath('/api/me/attendance/:logId', pathname);
         if (logMatch && method === 'DELETE') {
           const existing = db

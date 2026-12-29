@@ -312,6 +312,72 @@ async function runTests() {
       );
     });
 
+    await test('Student B bulk-marks and clears a day atomically (isolated from Student A)', async () => {
+      // Student A cannot bulk-mark using Student B's subject
+      const badBulk = await req(baseUrl, '/api/me/attendance/bulk', {
+        method: 'POST',
+        cookie: cookieA,
+        body: {
+          date: '2026-12-27',
+          status: 'present',
+          entries: [{ subjectId: userBSubId, slotId: 'slot-x1' }],
+        },
+      });
+      assert.equal(badBulk.status, 403);
+
+      // Student B bulk-marks 2 classes Present on 2026-12-27
+      const bulkP = await req(baseUrl, '/api/me/attendance/bulk', {
+        method: 'POST',
+        cookie: cookieB,
+        body: {
+          date: '2026-12-27',
+          status: 'present',
+          entries: [
+            { subjectId: userBSubId, slotId: 'bulk-1' },
+            { subjectId: userBSubId, slotId: 'bulk-2' },
+          ],
+        },
+      });
+      assert.equal(bulkP.status, 200);
+      assert.equal(bulkP.json.subjects[0].present, 13);
+      assert.equal(bulkP.json.subjects[0].total, 15);
+
+      // Re-marking same day as Absent replaces (never double-counts)
+      const bulkA = await req(baseUrl, '/api/me/attendance/bulk', {
+        method: 'POST',
+        cookie: cookieB,
+        body: {
+          date: '2026-12-27',
+          status: 'absent',
+          entries: [
+            { subjectId: userBSubId, slotId: 'bulk-1' },
+            { subjectId: userBSubId, slotId: 'bulk-2' },
+          ],
+        },
+      });
+      assert.equal(bulkA.status, 200);
+      assert.equal(bulkA.json.subjects[0].present, 11);
+      assert.equal(bulkA.json.subjects[0].total, 15);
+
+      // Student A clearing same date never affects Student B
+      const aClear = await req(baseUrl, '/api/me/attendance/clear-day', {
+        method: 'POST',
+        cookie: cookieA,
+        body: { date: '2026-12-27' },
+      });
+      assert.equal(aClear.status, 200);
+
+      // Student B clears all marks on 2026-12-27 -> reverts cleanly to 11/13
+      const cleared = await req(baseUrl, '/api/me/attendance/clear-day', {
+        method: 'POST',
+        cookie: cookieB,
+        body: { date: '2026-12-27' },
+      });
+      assert.equal(cleared.status, 200);
+      assert.equal(cleared.json.subjects[0].present, 11);
+      assert.equal(cleared.json.subjects[0].total, 13);
+    });
+
     await test('Student B data remains completely untouched after Student A attacks', async () => {
       const dash = await req(baseUrl, '/api/me/dashboard', { cookie: cookieB });
       assert.equal(dash.status, 200);

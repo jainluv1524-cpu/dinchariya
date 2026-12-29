@@ -1,5 +1,5 @@
 import React, { useMemo, useState } from 'react';
-import { ChevronLeft, ChevronRight, RotateCcw, CalendarCheck2 } from 'lucide-react';
+import { Check, ChevronLeft, ChevronRight, RotateCcw, CalendarCheck2, X } from 'lucide-react';
 import {
   AttendanceLog,
   AttendanceStatus,
@@ -27,6 +27,12 @@ interface AttendanceCalendarProps {
     status: AttendanceStatus;
   }) => void;
   onUndoLog: (logId: string) => void;
+  onMarkDayBulk: (
+    date: string,
+    status: AttendanceStatus,
+    entries: { subjectId: string; slotId: string }[]
+  ) => void;
+  onClearDay: (date: string, slotIds?: string[]) => void;
 }
 
 const WEEKDAYS = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
@@ -42,6 +48,8 @@ export const AttendanceCalendar: React.FC<AttendanceCalendarProps> = ({
   holidays,
   onMarkClass,
   onUndoLog,
+  onMarkDayBulk,
+  onClearDay,
 }) => {
   const todayISO = getTodayISO();
   const [ty, tm] = todayISO.split('-').map(Number);
@@ -162,52 +170,89 @@ export const AttendanceCalendar: React.FC<AttendanceCalendarProps> = ({
             const isSelected = iso === selectedDate;
             const isToday = iso === todayISO;
             const isHoliday = holidayMap.has(iso);
+            const isSunday = new Date(year, month, dayNum).getDay() === 0;
 
             const hasP = dayLogs.some((l) => l.status === 'present');
             const hasA = dayLogs.some((l) => l.status === 'absent');
             const hasC = dayLogs.some((l) => l.status === 'cancelled');
+
+            let cellColor = 'border-ink/15 bg-white text-ink hover:border-ink/60';
+            let statusTag = '';
+            if (hasP && hasA) {
+              // Mixed day (some Present, some Absent) -> Purple
+              cellColor = 'border-[#5227c7] bg-[#7c4dff] text-white';
+              statusTag = 'Mix';
+            } else if (hasP && !hasA) {
+              // Entire day Present -> Green
+              cellColor = 'border-[#177a42] bg-[#22a95c] text-white';
+              statusTag = 'P';
+            } else if (hasA && !hasP) {
+              // Entire day Absent -> Red
+              cellColor = 'border-[#9e251e] bg-[#dc4036] text-white';
+              statusTag = 'A';
+            } else if (isHoliday || isSunday || hasC) {
+              // College off / Holiday / Sunday / All cancelled -> Grey
+              cellColor = 'border-[#b6bac2] bg-[#dfe1e6] text-[#4b5057]';
+              statusTag = isHoliday ? 'H' : 'Off';
+            } else if (isToday) {
+              cellColor = 'border-ink bg-sky/40 text-ink';
+            }
 
             return (
               <button
                 key={iso}
                 type="button"
                 onClick={() => setSelectedDate(iso)}
-                className={`flex h-12 flex-col items-center justify-between rounded-lg border-2 p-1 text-xs font-bold transition-colors sm:h-14 sm:p-1.5 ${
+                title={
+                  isHoliday
+                    ? `Holiday: ${holidayMap.get(iso)}`
+                    : statusTag === 'Mix'
+                      ? 'Mixed attendance day'
+                      : statusTag === 'P'
+                        ? 'All present'
+                        : statusTag === 'A'
+                          ? 'Absent'
+                          : statusTag === 'Off'
+                            ? isSunday
+                              ? 'Sunday (College Off)'
+                              : 'College Off'
+                            : undefined
+                }
+                className={`flex h-12 flex-col items-center justify-between rounded-lg border-2 p-1 text-xs font-extrabold transition-all sm:h-14 sm:p-1.5 ${cellColor} ${
                   isSelected
-                    ? 'border-ink bg-highlight text-ink shadow-[1.5px_1.5px_0_#1d1f21]'
-                    : isHoliday
-                      ? 'border-amber-500/70 bg-[#fdf8d7] text-ink'
-                      : isToday
-                        ? 'border-ink bg-sky/40 text-ink'
-                        : 'border-ink/15 bg-white text-ink hover:border-ink/60'
+                    ? 'ring-2 ring-ink ring-offset-1 shadow-[2px_2px_0_#1d1f21]'
+                    : ''
                 }`}
               >
                 <span className="leading-none">{dayNum}</span>
-                <div className="flex items-center gap-0.5">
-                  {hasP && <span className="h-2 w-2 rounded-full bg-[#1f9d55]" title="Present" />}
-                  {hasA && <span className="h-2 w-2 rounded-full bg-[#cf2f25]" title="Absent" />}
-                  {hasC && <span className="h-2 w-2 rounded-full bg-muted" title="Cancelled" />}
-                  {isHoliday && !hasP && !hasA && (
-                    <span className="text-[9px] font-extrabold text-amber-700">H</span>
-                  )}
-                </div>
+                {statusTag ? (
+                  <span
+                    className={`text-[9px] font-extrabold leading-none tracking-tight ${
+                      hasP || hasA ? 'text-white/95' : 'text-[#555b64]'
+                    }`}
+                  >
+                    {statusTag}
+                  </span>
+                ) : (
+                  <span className="h-2" />
+                )}
               </button>
             );
           })}
         </div>
 
         <div className="mt-4 flex flex-wrap items-center gap-3 border-t border-dashed border-ink/20 pt-3 text-[11px] font-semibold text-muted">
-          <span className="inline-flex items-center gap-1">
-            <span className="h-2.5 w-2.5 rounded-full bg-[#1f9d55]" /> Present
+          <span className="inline-flex items-center gap-1.5">
+            <span className="inline-block h-3 w-3 rounded border border-[#177a42] bg-[#22a95c]" /> Present
           </span>
-          <span className="inline-flex items-center gap-1">
-            <span className="h-2.5 w-2.5 rounded-full bg-[#cf2f25]" /> Absent
+          <span className="inline-flex items-center gap-1.5">
+            <span className="inline-block h-3 w-3 rounded border border-[#9e251e] bg-[#dc4036]" /> Absent
           </span>
-          <span className="inline-flex items-center gap-1">
-            <span className="h-2.5 w-2.5 rounded-full bg-muted" /> Cancelled
+          <span className="inline-flex items-center gap-1.5">
+            <span className="inline-block h-3 w-3 rounded border border-[#5227c7] bg-[#7c4dff]" /> Mixed
           </span>
-          <span className="inline-flex items-center gap-1">
-            <span className="inline-block h-2.5 w-2.5 rounded border border-amber-500 bg-[#fdf8d7]" /> Holiday
+          <span className="inline-flex items-center gap-1.5">
+            <span className="inline-block h-3 w-3 rounded border border-[#b6bac2] bg-[#dfe1e6]" /> College Off
           </span>
         </div>
       </section>
@@ -222,8 +267,74 @@ export const AttendanceCalendar: React.FC<AttendanceCalendarProps> = ({
         </div>
 
         {selectedHoliday && (
-          <div className="mt-3 rounded-lg border-2 border-amber-500/70 bg-[#fdf8d7] px-3 py-2 text-xs font-bold text-amber-800">
+          <div className="mt-3 rounded-lg border-2 border-[#b6bac2] bg-[#dfe1e6] px-3 py-2 text-xs font-bold text-[#3f444c]">
             Holiday: {selectedHoliday}
+          </div>
+        )}
+
+        {(scheduledEntries.length > 0 || selectedLogs.length > 0) && (
+          <div className="mt-3 flex flex-wrap items-center gap-1.5 border-b border-dashed border-ink/20 pb-3">
+            {scheduledEntries.length > 0 && (
+              <>
+                <button
+                  type="button"
+                  onClick={() =>
+                    onMarkDayBulk(
+                      selectedDate,
+                      'present',
+                      scheduledEntries
+                        .filter((e) => subjectMap.has(e.subjectId))
+                        .map((e) => ({ subjectId: e.subjectId, slotId: e.slotId }))
+                    )
+                  }
+                  className="inline-flex items-center gap-1 rounded-lg border-2 border-ink bg-mint px-2.5 py-1 text-[11px] font-extrabold text-mint-deep shadow-[1px_1px_0_#1d1f21]"
+                >
+                  <Check className="h-3 w-3" />
+                  All Present
+                </button>
+                <button
+                  type="button"
+                  onClick={() =>
+                    onMarkDayBulk(
+                      selectedDate,
+                      'absent',
+                      scheduledEntries
+                        .filter((e) => subjectMap.has(e.subjectId))
+                        .map((e) => ({ subjectId: e.subjectId, slotId: e.slotId }))
+                    )
+                  }
+                  className="inline-flex items-center gap-1 rounded-lg border-2 border-ink bg-coral px-2.5 py-1 text-[11px] font-extrabold text-coral-deep shadow-[1px_1px_0_#1d1f21]"
+                >
+                  <X className="h-3 w-3" />
+                  All Absent
+                </button>
+                <button
+                  type="button"
+                  onClick={() =>
+                    onMarkDayBulk(
+                      selectedDate,
+                      'cancelled',
+                      scheduledEntries
+                        .filter((e) => subjectMap.has(e.subjectId))
+                        .map((e) => ({ subjectId: e.subjectId, slotId: e.slotId }))
+                    )
+                  }
+                  className="inline-flex items-center gap-1 rounded-lg border-2 border-ink/40 bg-[#dfe1e6] px-2.5 py-1 text-[11px] font-bold text-[#3f444c] hover:border-ink"
+                >
+                  Off
+                </button>
+              </>
+            )}
+            {selectedLogs.length > 0 && (
+              <button
+                type="button"
+                onClick={() => onClearDay(selectedDate)}
+                className="ml-auto inline-flex items-center gap-1 rounded-lg border-2 border-ink/30 bg-white px-2.5 py-1 text-[11px] font-bold text-muted hover:border-ink hover:text-coral-deep"
+              >
+                <RotateCcw className="h-3 w-3" />
+                Clear All
+              </button>
+            )}
           </div>
         )}
 

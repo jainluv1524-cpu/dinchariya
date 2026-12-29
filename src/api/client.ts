@@ -122,6 +122,20 @@ export const api = {
     request<StudentDashboardResponse>(`/api/me/attendance/${encodeURIComponent(logId)}`, {
       method: 'DELETE',
     }),
+  markAttendanceBulk: (payload: {
+    date: string;
+    status: AttendanceStatus;
+    entries: { subjectId: string; slotId: string }[];
+  }) =>
+    request<StudentDashboardResponse>('/api/me/attendance/bulk', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+  clearDayAttendance: (date: string, slotIds?: string[]) =>
+    request<StudentDashboardResponse>('/api/me/attendance/clear-day', {
+      method: 'POST',
+      body: JSON.stringify(slotIds ? { date, slotIds } : { date }),
+    }),
 
   // Day-wise timetable CRUD (independent classes & timings per day)
   addDayClass: (payload: {

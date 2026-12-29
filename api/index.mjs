@@ -781,6 +781,124 @@ export default async function handler(req, res) {
         return sendJson(res, 200, { ...(await buildDashboardPayload(sql, userId)), logId });
       }
 
+      // BULK MARK ALL CLASSES FOR A DATE (atomic + IDOR-safe)
+      if (method === 'POST' && pathname === '/api/me/attendance/bulk') {
+        const body = await readJsonBody(req);
+        const date = String(body.date ?? '');
+        const status = String(body.status ?? '');
+        const entries = Array.isArray(body.entries) ? body.entries : [];
+
+        if (!/^\d{4}-\d{2}-\d{2}$/.test(date) || !VALID_STATUSES.has(status) || entries.length === 0 || entries.length > 30) {
+          return sendJson(res, 400, { error: 'Valid date, status, and 1-30 class entries are required.' });
+        }
+
+        const ownSubs = await sql`SELECT id FROM subjects WHERE user_id = ${userId}`;
+        const ownSubIds = new Set(ownSubs.map((r) => r.id));
+
+        const cleanEntries = [];
+        const seenSlots = new Set();
+        for (const raw of entries) {
+          const subjectId = String(raw?.subjectId ?? '');
+          const slotId = String(raw?.slotId ?? '');
+          if (!subjectId || !slotId || seenSlots.has(slotId)) continue;
+          seenSlots.add(slotId);
+          if (!ownSubIds.has(subjectId)) {
+            return sendJson(res, 403, { error: 'Forbidden: subject does not belong to your account.' });
+          }
+          cleanEntries.push({ subjectId, slotId });
+        }
+        if (cleanEntries.length === 0) {
+          return sendJson(res, 400, { error: 'No valid class entries provided.' });
+        }
+
+        const existingLogs = await sql`
+          SELECT * FROM attendance_logs WHERE user_id = ${userId} AND date = ${date}
+        `;
+        const existingBySlot = new Map(existingLogs.map((l) => [l.slot_id, l]));
+
+        const now = Date.now();
+        const tx = [];
+        for (const { subjectId, slotId } of cleanEntries) {
+          const existing = existingBySlot.get(slotId);
+          if (existing) {
+            if (existing.status === 'present') {
+              tx.push(sql`
+                UPDATE subjects
+                SET present_count = GREATEST(0, present_count - 1),
+                    total_count = GREATEST(0, total_count - 1)
+                WHERE id = ${existing.subject_id} AND user_id = ${userId}
+              `);
+            } else if (existing.status === 'absent') {
+              tx.push(sql`
+                UPDATE subjects SET total_count = GREATEST(0, total_count - 1)
+                WHERE id = ${existing.subject_id} AND user_id = ${userId}
+              `);
+            }
+            tx.push(sql`DELETE FROM attendance_logs WHERE id = ${existing.id} AND user_id = ${userId}`);
+          }
+
+          if (status === 'present') {
+            tx.push(sql`
+              UPDATE subjects SET present_count = present_count + 1, total_count = total_count + 1
+              WHERE id = ${subjectId} AND user_id = ${userId}
+            `);
+          } else if (status === 'absent') {
+            tx.push(sql`
+              UPDATE subjects SET total_count = total_count + 1
+              WHERE id = ${subjectId} AND user_id = ${userId}
+            `);
+          }
+
+          tx.push(sql`
+            INSERT INTO attendance_logs (id, user_id, subject_id, date, slot_id, status, note, timestamp)
+            VALUES (${newId('log')}, ${userId}, ${subjectId}, ${date}, ${slotId}, ${status}, ${null}, ${now})
+          `);
+        }
+
+        await sql.transaction(tx);
+        return sendJson(res, 200, await buildDashboardPayload(sql, userId));
+      }
+
+      // CLEAR ALL ATTENDANCE MARKS FOR A DATE (atomic + IDOR-safe)
+      if (method === 'POST' && pathname === '/api/me/attendance/clear-day') {
+        const body = await readJsonBody(req);
+        const date = String(body.date ?? '');
+        if (!/^\d{4}-\d{2}-\d{2}$/.test(date)) {
+          return sendJson(res, 400, { error: 'Valid date (YYYY-MM-DD) is required.' });
+        }
+        const slotFilter = Array.isArray(body.slotIds) && body.slotIds.length > 0
+          ? new Set(body.slotIds.map((s) => String(s)))
+          : null;
+
+        const rows = await sql`
+          SELECT * FROM attendance_logs WHERE user_id = ${userId} AND date = ${date}
+        `;
+        const dayLogs = rows.filter((l) => !slotFilter || slotFilter.has(l.slot_id));
+
+        if (dayLogs.length > 0) {
+          const tx = [];
+          for (const existing of dayLogs) {
+            if (existing.status === 'present') {
+              tx.push(sql`
+                UPDATE subjects
+                SET present_count = GREATEST(0, present_count - 1),
+                    total_count = GREATEST(0, total_count - 1)
+                WHERE id = ${existing.subject_id} AND user_id = ${userId}
+              `);
+            } else if (existing.status === 'absent') {
+              tx.push(sql`
+                UPDATE subjects SET total_count = GREATEST(0, total_count - 1)
+                WHERE id = ${existing.subject_id} AND user_id = ${userId}
+              `);
+            }
+            tx.push(sql`DELETE FROM attendance_logs WHERE id = ${existing.id} AND user_id = ${userId}`);
+          }
+          await sql.transaction(tx);
+        }
+
+        return sendJson(res, 200, await buildDashboardPayload(sql, userId));
+      }
+
       const logMatch = matchPath('/api/me/attendance/:logId', pathname);
       if (logMatch && method === 'DELETE') {
         const rows = await sql`

@@ -202,6 +202,33 @@ export function App() {
     }
   };
 
+  const handleMarkDayBulk = async (
+    date: string,
+    status: AttendanceStatus,
+    entries: { subjectId: string; slotId: string }[]
+  ) => {
+    if (entries.length === 0) return;
+    try {
+      const res = await api.markAttendanceBulk({ date, status, entries });
+      setDashboard(res);
+      const label =
+        status === 'present' ? 'Present' : status === 'absent' ? 'Absent' : 'Cancelled';
+      showToast(`All ${entries.length} classes marked ${label}`);
+    } catch (err) {
+      refreshAfterError(err);
+    }
+  };
+
+  const handleClearDay = async (date: string, slotIds?: string[]) => {
+    try {
+      const res = await api.clearDayAttendance(date, slotIds);
+      setDashboard(res);
+      showToast('Cleared attendance marks for the day');
+    } catch (err) {
+      refreshAfterError(err);
+    }
+  };
+
   const handleQuickMarkSubject = (subjectId: string, status: 'present' | 'absent') => {
     const now = new Date();
     const todayISO = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(
@@ -669,6 +696,8 @@ export function App() {
             user={authUser}
             onMarkClass={handleMarkClass}
             onUndoLog={handleUndoLog}
+            onMarkDayBulk={handleMarkDayBulk}
+            onClearDay={handleClearDay}
             onChangeTarget={handleChangeTarget}
             onNavigate={setActiveTab}
             onOpenShare={() => setShareOpen(true)}

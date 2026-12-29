@@ -4,7 +4,6 @@ import path from 'node:path';
 import { fileURLToPath, URL } from 'node:url';
 import { initDatabase, newId } from './db.mjs';
 import {
-  TIMETABLE_OCR_PROMPT,
   VALID_COLORS,
   VALID_DAYS,
   VALID_STATUSES,
@@ -12,6 +11,7 @@ import {
   clampTargetPercent,
   formatTimeLabel,
   matchPath,
+  runGeminiTimetableOcr,
 } from './shared.mjs';
 import {
   GOOGLE_OAUTH_SENTINEL,
@@ -112,7 +112,7 @@ function readJsonBody(req) {
     let raw = '';
     req.on('data', (chunk) => {
       raw += chunk;
-      if (raw.length > 1024 * 1024) {
+      if (raw.length > 6 * 1024 * 1024) {
         reject(new Error('Payload too large'));
         req.destroy();
       }
@@ -310,6 +310,7 @@ function getDbRateLimit(bucketKey, maxAttempts, windowMs) {
       if (method === 'GET' && pathname === '/api/auth/config') {
         return sendJson(res, 200, {
           googleClientId: process.env.GOOGLE_CLIENT_ID || '',
+          aiScanEnabled: Boolean(process.env.GEMINI_API_KEY),
         });
       }
 
@@ -1118,27 +1119,8 @@ function getDbRateLimit(bucketKey, maxAttempts, windowMs) {
           const mimeType = String(body.mimeType ?? 'image/jpeg');
           if (!base64) return sendJson(res, 400, { error: 'Image data is required.' });
 
-          const apiRes = await fetch(
-            `https://generativelanguage.googleapis.com/v1beta/models/gemini-2.0-flash:generateContent?key=${encodeURIComponent(
-              serverKey
-            )}`,
-            {
-              method: 'POST',
-              headers: { 'Content-Type': 'application/json' },
-              body: JSON.stringify({
-                contents: [
-                  { parts: [{ text: TIMETABLE_OCR_PROMPT }, { inline_data: { mime_type: mimeType, data: base64 } }] },
-                ],
-              }),
-            }
-          );
-          if (!apiRes.ok) {
-            return sendJson(res, 502, { error: `OCR provider returned ${apiRes.status}.` });
-          }
-          const ocrJson = await apiRes.json();
-          const rawText = ocrJson?.candidates?.[0]?.content?.parts?.[0]?.text ?? '';
-          const cleaned = rawText.replace(/```json/gi, '').replace(/```/g, '').trim();
-          return sendJson(res, 200, JSON.parse(cleaned));
+          const parsed = await runGeminiTimetableOcr({ apiKey: serverKey, base64, mimeType });
+          return sendJson(res, 200, parsed);
         }
 
         if (method === 'POST' && pathname === '/api/me/reset') {
@@ -1157,6 +1139,9 @@ function getDbRateLimit(bucketKey, maxAttempts, windowMs) {
     } catch (err) {
       if (err && typeof err.message === 'string' && err.message.includes('UNIQUE constraint failed')) {
         return sendJson(res, 409, { error: 'A record with that value already exists.' });
+      }
+      if (err && err.message === 'Payload too large') {
+        return sendJson(res, 413, { error: 'Image is too large. Please upload a smaller photo.' });
       }
       if (err && err.message === 'Invalid JSON body') {
         return sendJson(res, 400, { error: 'Invalid JSON request body.' });

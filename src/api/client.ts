@@ -44,7 +44,7 @@ async function request<T>(path: string, options: RequestInit = {}): Promise<T> {
 
 export const api = {
   // Auth
-  authConfig: () => request<{ googleClientId: string }>('/api/auth/config'),
+  authConfig: () => request<{ googleClientId: string; aiScanEnabled?: boolean }>('/api/auth/config'),
   me: () => request<{ user: AuthUser }>('/api/auth/me'),
   login: (email: string, password: string) =>
     request<{ user: AuthUser }>('/api/auth/login', {

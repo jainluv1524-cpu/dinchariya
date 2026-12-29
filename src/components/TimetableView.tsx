@@ -1,4 +1,4 @@
-import React, { useMemo, useRef, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   Camera,
   Check,
@@ -23,7 +23,7 @@ import {
 import { COLOR_STYLES, DAYS, DAY_FULL, formatTime12h } from '../utils/attendance';
 import { downloadTimetableICS } from '../utils/ics';
 import { runOnDeviceTimetableOcr } from '../utils/timetableOcr';
-import { api } from '../api/client';
+import { api, ApiError } from '../api/client';
 
 interface TimetableViewProps {
   subjects: Subject[];
@@ -61,6 +61,31 @@ function addMinutesToHHMM(hhmm: string, minsToAdd: number): string {
   return `${String(h).padStart(2, '0')}:${String(m).padStart(2, '0')}`;
 }
 
+async function compressImageForAi(dataUrl: string): Promise<{ base64: string; mimeType: string }> {
+  const img = await new Promise<HTMLImageElement>((resolve, reject) => {
+    const el = new Image();
+    el.onload = () => resolve(el);
+    el.onerror = () => reject(new Error('Could not read uploaded image.'));
+    el.src = dataUrl;
+  });
+  const srcW = img.naturalWidth || img.width;
+  const srcH = img.naturalHeight || img.height;
+  const maxDim = 1600;
+  const scale = Math.min(1, maxDim / Math.max(srcW, srcH, 1));
+  const w = Math.max(1, Math.round(srcW * scale));
+  const h = Math.max(1, Math.round(srcH * scale));
+  const canvas = document.createElement('canvas');
+  canvas.width = w;
+  canvas.height = h;
+  const ctx = canvas.getContext('2d');
+  if (!ctx) return { base64: dataUrl.split(',')[1] ?? '', mimeType: 'image/jpeg' };
+  ctx.fillStyle = '#ffffff';
+  ctx.fillRect(0, 0, w, h);
+  ctx.drawImage(img, 0, 0, w, h);
+  const compressed = canvas.toDataURL('image/jpeg', 0.85);
+  return { base64: compressed.split(',')[1] ?? '', mimeType: 'image/jpeg' };
+}
+
 export const TimetableView: React.FC<TimetableViewProps> = ({
   subjects,
   timeSlots,
@@ -95,13 +120,23 @@ export const TimetableView: React.FC<TimetableViewProps> = ({
   const [copyReplace, setCopyReplace] = useState(true);
 
   // Scanner state
+  const [serverAiEnabled, setServerAiEnabled] = useState(false);
   const [scanImage, setScanImage] = useState<string | null>(null);
-  const [scanMime, setScanMime] = useState<string>('image/jpeg');
+  const [, setScanMime] = useState<string>('image/jpeg');
   const [isScanning, setIsScanning] = useState(false);
   const [scanStatus, setScanStatus] = useState<{
     kind: 'info' | 'success' | 'error';
     text: string;
   } | null>(null);
+
+  useEffect(() => {
+    api
+      .authConfig()
+      .then((cfg) => setServerAiEnabled(Boolean(cfg.aiScanEnabled)))
+      .catch(() => {});
+  }, []);
+
+  const hasAiScan = Boolean(geminiApiKey || serverAiEnabled);
 
   // Quick paste modal
   const [pasteOpen, setPasteOpen] = useState(false);
@@ -251,8 +286,8 @@ export const TimetableView: React.FC<TimetableViewProps> = ({
       setScanMime(file.type || 'image/jpeg');
       setScanStatus({
         kind: 'info',
-        text: geminiApiKey
-          ? 'Photo loaded! Click "Auto-Scan (AI)" or add classes day-wise below.'
+        text: hasAiScan
+          ? 'Photo loaded! Click "Auto-Scan (AI)" to extract your timetable.'
           : 'Photo loaded! Click "Auto-Scan (Free OCR)" to scan on-device — no API key needed.',
       });
     };
@@ -266,64 +301,89 @@ export const TimetableView: React.FC<TimetableViewProps> = ({
     setScanStatus({ kind: 'info', text: 'Scanning timetable from photo...' });
 
     try {
-      const base64 = scanImage.split(',')[1] ?? '';
+      const { base64, mimeType: compressedMime } = await compressImageForAi(scanImage);
       let parsed: {
         slots: { start: string; end: string }[];
         schedule: Record<string, (string | null)[]>;
       };
 
       if (geminiApiKey) {
-        const prompt = `Extract the weekly college class timetable from this image.
-Return ONLY valid JSON (no markdown fences) matching this schema:
+        const prompt = `Extract the complete weekly college class timetable from this image.
+- Supports BOTH Days-as-Rows and Days-as-Columns (transposed).
+- Merged/multi-hour labs: repeat the lab code in EVERY time slot it spans.
+- Ignore teacher initials, room numbers, and batch labels.
+- Treat Lunch, Break, Recess, and free periods as null.
+- Convert ALL times to 24-hour "HH:MM". Use short uppercase subject codes (max 8 chars).
+Return ONLY valid JSON:
 {
   "slots": [{ "start": "09:00", "end": "10:00" }],
-  "schedule": {
-    "Mon": ["SUB1", "SUB2", null],
-    "Tue": [], "Wed": [], "Thu": [], "Fri": [], "Sat": []
-  }
-}
-Use short subject codes (max 8 chars, uppercase). Use null for free periods.`;
+  "schedule": { "Mon": ["SUB1", "SUB2", null], "Tue": [], "Wed": [], "Thu": [], "Fri": [], "Sat": [] }
+}`;
 
         const res = await fetch(
-          `https://generativelanguage.googleapis.com/v1beta/models/gemini-2.0-flash:generateContent?key=${encodeURIComponent(
-            geminiApiKey
-          )}`,
+          'https://generativelanguage.googleapis.com/v1beta/models/gemini-flash-latest:generateContent',
           {
             method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
+            headers: {
+              'Content-Type': 'application/json',
+              'x-goog-api-key': geminiApiKey,
+            },
             body: JSON.stringify({
               contents: [
                 {
                   parts: [
                     { text: prompt },
-                    { inline_data: { mime_type: scanMime, data: base64 } },
+                    { inline_data: { mime_type: compressedMime, data: base64 } },
                   ],
                 },
               ],
+              generationConfig: {
+                responseMimeType: 'application/json',
+                temperature: 0.1,
+              },
             }),
           }
         );
 
-        if (!res.ok) throw new Error(`API returned ${res.status}`);
+        if (!res.ok) {
+          let detail = `HTTP ${res.status}`;
+          try {
+            const errJson = await res.json();
+            detail = errJson?.error?.message || detail;
+          } catch {
+            // keep HTTP status
+          }
+          throw new Error(`Gemini AI: ${detail}`);
+        }
 
         const json = await res.json();
         const rawText: string = json?.candidates?.[0]?.content?.parts?.[0]?.text ?? '';
         const cleaned = rawText.replace(/```json/gi, '').replace(/```/g, '').trim();
-        parsed = JSON.parse(cleaned);
+        const start = cleaned.indexOf('{');
+        const end = cleaned.lastIndexOf('}');
+        parsed = JSON.parse(start !== -1 && end > start ? cleaned.slice(start, end + 1) : cleaned);
       } else {
-        // Try optional server-side AI OCR first; fall back automatically to FREE on-device Tesseract OCR!
+        // Try server-side AI OCR first; fall back automatically to FREE on-device Tesseract OCR
+        let aiFailureNote = '';
         try {
-          parsed = await api.scanTimetableServer(base64, scanMime);
-        } catch {
+          setScanStatus({
+            kind: 'info',
+            text: serverAiEnabled ? 'Analyzing timetable with AI...' : 'Scanning timetable from photo...',
+          });
+          parsed = await api.scanTimetableServer(base64, compressedMime);
+        } catch (serverErr) {
+          if (serverErr instanceof ApiError && serverErr.status !== 503) {
+            aiFailureNote = ` (AI error: ${serverErr.message})`;
+          }
           const ocr = await runOnDeviceTimetableOcr(scanImage, (_pct, label) => {
-            setScanStatus({ kind: 'info', text: label });
+            setScanStatus({ kind: 'info', text: `${label}${aiFailureNote}` });
           });
           if (ocr.pasteText) {
             setPasteText(ocr.pasteText);
             setPasteOpen(true);
             setScanStatus({
               kind: 'success',
-              text: `Detected ${ocr.detectedClasses} classes across ${ocr.detectedDays} day(s) on-device! Review & click Import Timetable.`,
+              text: `Detected ${ocr.detectedClasses} classes across ${ocr.detectedDays} day(s) on-device! Review & click Import.${aiFailureNote}`,
             });
           } else if (ocr.rawText.trim()) {
             const cleanLines = ocr.rawText
@@ -334,13 +394,13 @@ Use short subject codes (max 8 chars, uppercase). Use null for free periods.`;
             setPasteText(cleanLines);
             setPasteOpen(true);
             setScanStatus({
-              kind: 'info',
-              text: 'Text scanned, but day/time columns were unclear. Edit lines into "Mon: 09:00-10:00 SUB1, ..." and click Import.',
+              kind: aiFailureNote ? 'error' : 'info',
+              text: `Text scanned, but day/time columns were unclear. Edit lines & click Import.${aiFailureNote}`,
             });
           } else {
             setScanStatus({
               kind: 'error',
-              text: 'No readable text found in photo. Try cropping tightly to the timetable with sharper resolution.',
+              text: `No readable text found in photo. Try cropping tightly to the timetable.${aiFailureNote}`,
             });
           }
           return;
@@ -651,8 +711,9 @@ Use short subject codes (max 8 chars, uppercase). Use null for free periods.`;
               Import from Photo
             </h2>
             <p className="mt-1 text-xs leading-relaxed text-muted">
-              Upload a timetable photo and click <strong>Auto-Scan</strong> (works free on-device,
-              no API key needed) — or add an optional Gemini key in Settings for AI extraction.
+              {hasAiScan
+                ? 'Upload a timetable photo and click Auto-Scan (AI) to extract classes automatically.'
+                : 'Upload a timetable photo and click Auto-Scan (works free on-device, no API key needed) — or add an optional Gemini key in Settings.'}
             </p>
 
             <div className="mt-4 flex flex-wrap gap-2">
@@ -673,11 +734,11 @@ Use short subject codes (max 8 chars, uppercase). Use null for free periods.`;
                   className="ink-btn inline-flex items-center gap-1.5 bg-sky px-3.5 py-2 text-xs font-extrabold text-sky-deep disabled:opacity-60"
                 >
                   <Sparkles className="h-4 w-4" />
-                  {isScanning ? 'Scanning...' : geminiApiKey ? 'Auto-Scan (AI)' : 'Auto-Scan (Free OCR)'}
+                  {isScanning ? 'Scanning...' : hasAiScan ? 'Auto-Scan (AI)' : 'Auto-Scan (Free OCR)'}
                 </button>
               )}
 
-              {!geminiApiKey && (
+              {!hasAiScan && (
                 <button
                   type="button"
                   onClick={onOpenSettings}

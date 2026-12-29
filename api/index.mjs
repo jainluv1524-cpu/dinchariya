@@ -25,7 +25,9 @@ import {
   VALID_SUBJECT_TYPES,
   clampTargetPercent,
   formatTimeLabel,
+  generateShareCode,
   matchPath,
+  normalizeShareCode,
   runGeminiTimetableOcr,
 } from '../server/shared.mjs';
 
@@ -160,6 +162,17 @@ async function ensureSchema(sql) {
           bucket_key TEXT PRIMARY KEY,
           count INTEGER NOT NULL,
           reset_at BIGINT NOT NULL
+        )
+      `;
+      await sql`
+        CREATE TABLE IF NOT EXISTS shared_timetables (
+          code TEXT PRIMARY KEY,
+          owner_user_id TEXT NOT NULL UNIQUE REFERENCES users(id) ON DELETE CASCADE,
+          title TEXT NOT NULL,
+          payload_json TEXT NOT NULL,
+          join_count INTEGER NOT NULL DEFAULT 0,
+          created_at BIGINT NOT NULL,
+          updated_at BIGINT NOT NULL
         )
       `;
       await sql`CREATE INDEX IF NOT EXISTS idx_sessions_user ON sessions(user_id)`;
@@ -563,6 +576,37 @@ export default async function handler(req, res) {
     // ================================================================
     // STUDENT PRIVATE SELF-SERVICE ENDPOINTS
     // ================================================================
+    const sharedPreviewMatch = matchPath('/api/shared-timetable/:code', pathname);
+    if (sharedPreviewMatch && method === 'GET') {
+      const auth = await requireAuth(sql, req, res);
+      if (!auth) return;
+      const code = normalizeShareCode(sharedPreviewMatch.code);
+      if (code.length < 4) {
+        return sendJson(res, 400, { error: 'Enter a valid section share code.' });
+      }
+      const rows = await sql`
+        SELECT code, title, payload_json, join_count, updated_at
+        FROM shared_timetables WHERE code = ${code}
+      `;
+      const row = rows[0];
+      if (!row) {
+        return sendJson(res, 404, { error: 'No section timetable found with that code.' });
+      }
+      const payload = JSON.parse(row.payload_json);
+      return sendJson(res, 200, {
+        preview: {
+          code: row.code,
+          title: row.title,
+          joinCount: Number(row.join_count),
+          updatedAt: Number(row.updated_at),
+          subjectCount: payload.subjects.length,
+          classCount: payload.timetable.length,
+          subjects: payload.subjects,
+          timetable: payload.timetable,
+        },
+      });
+    }
+
     if (pathname.startsWith('/api/me')) {
       const auth = await requireAuth(sql, req, res);
       if (!auth) return;
@@ -1232,6 +1276,205 @@ export default async function handler(req, res) {
 
         const parsed = await runGeminiTimetableOcr({ apiKey: serverKey, base64, mimeType });
         return sendJson(res, 200, parsed);
+      }
+
+      // SHARED SECTION TIMETABLE (strictly metadata only — zero attendance/profile leakage!)
+      if (method === 'GET' && pathname === '/api/me/shared-timetable') {
+        const rows = await sql`
+          SELECT code, title, join_count, updated_at, payload_json
+          FROM shared_timetables WHERE owner_user_id = ${userId}
+        `;
+        const row = rows[0];
+        if (!row) return sendJson(res, 200, { shared: null });
+        let subjectCount = 0;
+        let classCount = 0;
+        try {
+          const p = JSON.parse(row.payload_json);
+          subjectCount = Array.isArray(p.subjects) ? p.subjects.length : 0;
+          classCount = Array.isArray(p.timetable) ? p.timetable.length : 0;
+        } catch {
+          // ignore
+        }
+        return sendJson(res, 200, {
+          shared: {
+            code: row.code,
+            title: row.title,
+            joinCount: Number(row.join_count),
+            subjectCount,
+            classCount,
+            updatedAt: Number(row.updated_at),
+          },
+        });
+      }
+
+      if (method === 'POST' && pathname === '/api/me/shared-timetable') {
+        const shareLimit = await checkDbRateLimit(sql, `share:${userId}`, 15, 60 * 1000);
+        if (!shareLimit.allowed) {
+          return sendJson(
+            res,
+            429,
+            { error: `Too many requests. Wait ${shareLimit.retryAfterSec}s.` },
+            { 'Retry-After': String(shareLimit.retryAfterSec) }
+          );
+        }
+
+        const body = await readJsonBody(req);
+        const subs = await sql`
+          SELECT id, code, name, type, color FROM subjects WHERE user_id = ${userId} ORDER BY code ASC
+        `;
+        const tts = await sql`
+          SELECT te.day, te.start_time, te.end_time, te.label, ts.start_time AS slot_start, ts.end_time AS slot_end, s.code AS subject_code
+          FROM timetable_entries te
+          JOIN subjects s ON s.id = te.subject_id AND s.user_id = te.user_id
+          LEFT JOIN time_slots ts ON ts.id = te.slot_id AND ts.user_id = te.user_id
+          WHERE te.user_id = ${userId}
+        `;
+
+        if (subs.length === 0 || tts.length === 0) {
+          return sendJson(res, 400, {
+            error: 'Add at least one subject and one timetable class before sharing your section.',
+          });
+        }
+
+        const uRows = await sql`SELECT class_name, branch, semester FROM users WHERE id = ${userId}`;
+        const userRow = uRows[0];
+        const defaultTitle = [
+          userRow?.class_name || 'Section Timetable',
+          userRow?.branch && userRow?.semester ? `${userRow.branch} Sem ${userRow.semester}` : '',
+        ]
+          .filter(Boolean)
+          .join(' · ');
+        const title = String(body.title || defaultTitle).trim().slice(0, 60) || 'Section Timetable';
+
+        const usedCodes = new Set(tts.map((t) => String(t.subject_code).toUpperCase()));
+        const payload = {
+          subjects: subs
+            .filter((s) => usedCodes.has(String(s.code).toUpperCase()))
+            .map((s) => ({
+              code: String(s.code).toUpperCase().slice(0, 8),
+              name: String(s.name).slice(0, 60),
+              type: VALID_SUBJECT_TYPES.has(s.type) ? s.type : 'Lecture',
+              color: VALID_COLORS.has(s.color) ? s.color : 'sky',
+            })),
+          timetable: tts
+            .filter((t) => VALID_DAYS.has(t.day))
+            .map((t) => {
+              const start = t.start_time || t.slot_start || '09:00';
+              const end = t.end_time || t.slot_end || '10:00';
+              return {
+                day: t.day,
+                start,
+                end,
+                label: t.label || formatTimeLabel(start),
+                subjectCode: String(t.subject_code).toUpperCase().slice(0, 8),
+              };
+            }),
+        };
+
+        const existingRows = await sql`
+          SELECT code, join_count FROM shared_timetables WHERE owner_user_id = ${userId}
+        `;
+        const existing = existingRows[0];
+        const now = Date.now();
+        let code = existing?.code;
+        if (!code) {
+          for (let i = 0; i < 8; i += 1) {
+            const cand = generateShareCode();
+            const dup = await sql`SELECT 1 FROM shared_timetables WHERE code = ${cand}`;
+            if (dup.length === 0) {
+              code = cand;
+              break;
+            }
+          }
+        }
+        if (!code) return sendJson(res, 500, { error: 'Could not generate unique code.' });
+
+        if (existing) {
+          await sql`
+            UPDATE shared_timetables SET title = ${title}, payload_json = ${JSON.stringify(payload)}, updated_at = ${now}
+            WHERE owner_user_id = ${userId}
+          `;
+        } else {
+          await sql`
+            INSERT INTO shared_timetables (code, owner_user_id, title, payload_json, join_count, created_at, updated_at)
+            VALUES (${code}, ${userId}, ${title}, ${JSON.stringify(payload)}, 0, ${now}, ${now})
+          `;
+        }
+
+        return sendJson(res, existing ? 200 : 201, {
+          shared: {
+            code,
+            title,
+            joinCount: Number(existing?.join_count || 0),
+            subjectCount: payload.subjects.length,
+            classCount: payload.timetable.length,
+            updatedAt: now,
+          },
+        });
+      }
+
+      if (method === 'DELETE' && pathname === '/api/me/shared-timetable') {
+        await sql`DELETE FROM shared_timetables WHERE owner_user_id = ${userId}`;
+        return sendJson(res, 200, { ok: true });
+      }
+
+      if (method === 'POST' && pathname === '/api/me/shared-timetable/join') {
+        const body = await readJsonBody(req);
+        const code = normalizeShareCode(body.code);
+        const replaceExisting = body.replaceExisting !== false;
+        if (code.length < 4) {
+          return sendJson(res, 400, { error: 'Enter a valid section share code.' });
+        }
+        const rows = await sql`
+          SELECT code, owner_user_id, payload_json FROM shared_timetables WHERE code = ${code}
+        `;
+        const row = rows[0];
+        if (!row) {
+          return sendJson(res, 404, { error: 'No section timetable found with that code.' });
+        }
+
+        const payload = JSON.parse(row.payload_json);
+        const ownSubs = await sql`SELECT id, code FROM subjects WHERE user_id = ${userId}`;
+        const subIdByCode = new Map(ownSubs.map((s) => [String(s.code).toUpperCase(), s.id]));
+        const tx = [];
+
+        if (replaceExisting) {
+          tx.push(sql`DELETE FROM timetable_entries WHERE user_id = ${userId}`);
+          tx.push(sql`DELETE FROM time_slots WHERE user_id = ${userId}`);
+        }
+
+        for (const s of payload.subjects) {
+          const cleanCode = String(s.code).toUpperCase().slice(0, 8);
+          if (!subIdByCode.has(cleanCode)) {
+            const subId = newId('sub');
+            tx.push(sql`
+              INSERT INTO subjects (id, user_id, code, name, type, color, present_count, total_count, target_override)
+              VALUES (${subId}, ${userId}, ${cleanCode}, ${String(s.name).slice(0, 60)},
+                ${VALID_SUBJECT_TYPES.has(s.type) ? s.type : 'Lecture'},
+                ${VALID_COLORS.has(s.color) ? s.color : 'sky'}, 0, 0, NULL)
+            `);
+            subIdByCode.set(cleanCode, subId);
+          }
+        }
+
+        for (const entry of payload.timetable) {
+          if (!VALID_DAYS.has(entry.day)) continue;
+          const subId = subIdByCode.get(String(entry.subjectCode).toUpperCase());
+          if (!subId) continue;
+          const start = String(entry.start || '09:00');
+          const end = String(entry.end || '10:00');
+          tx.push(sql`
+            INSERT INTO timetable_entries (id, user_id, day, slot_id, subject_id, start_time, end_time, label)
+            VALUES (${newId('tt')}, ${userId}, ${entry.day}, ${newId('slot')}, ${subId}, ${start}, ${end}, ${entry.label || formatTimeLabel(start)})
+          `);
+        }
+
+        if (row.owner_user_id !== userId) {
+          tx.push(sql`UPDATE shared_timetables SET join_count = join_count + 1 WHERE code = ${code}`);
+        }
+
+        await sql.transaction(tx);
+        return sendJson(res, 200, await buildDashboardPayload(sql, userId));
       }
 
       if (method === 'POST' && pathname === '/api/me/reset') {

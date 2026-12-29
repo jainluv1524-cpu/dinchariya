@@ -11,10 +11,12 @@ import {
   Sparkles,
   Trash2,
   Upload,
+  Users,
   X,
 } from 'lucide-react';
 import {
   DayOfWeek,
+  StudentDashboardResponse,
   Subject,
   SubjectColor,
   TimeSlot,
@@ -24,6 +26,7 @@ import { COLOR_STYLES, DAYS, DAY_FULL, formatTime12h } from '../utils/attendance
 import { downloadTimetableICS } from '../utils/ics';
 import { runOnDeviceTimetableOcr } from '../utils/timetableOcr';
 import { api, ApiError } from '../api/client';
+import { SharedTimetableModal } from './SharedTimetableModal';
 
 interface TimetableViewProps {
   subjects: Subject[];
@@ -49,6 +52,8 @@ interface TimetableViewProps {
     timetable: TimetableEntry[];
   }) => void;
   onOpenSettings: () => void;
+  defaultSectionTitle?: string;
+  onJoinedSharedSection?: (dashboard: StudentDashboardResponse, title: string) => void;
 }
 
 const PALETTE: SubjectColor[] = ['sky', 'peach', 'mint', 'lavender', 'coral', 'highlight'];
@@ -98,6 +103,8 @@ export const TimetableView: React.FC<TimetableViewProps> = ({
   onAddSubjectQuick,
   onBulkImport,
   onOpenSettings,
+  defaultSectionTitle = 'Section Timetable',
+  onJoinedSharedSection,
 }) => {
   const fileRef = useRef<HTMLInputElement>(null);
   const [mobileDay, setMobileDay] = useState<DayOfWeek>('Mon');
@@ -141,6 +148,9 @@ export const TimetableView: React.FC<TimetableViewProps> = ({
   // Quick paste modal
   const [pasteOpen, setPasteOpen] = useState(false);
   const [pasteText, setPasteText] = useState('');
+
+  // Shared section timetable modal
+  const [shareModalOpen, setShareModalOpen] = useState(false);
 
   const subjectMap = useMemo(() => {
     const map = new Map<string, Subject>();
@@ -686,6 +696,15 @@ Return ONLY valid JSON:
           )}
           <button
             type="button"
+            onClick={() => setShareModalOpen(true)}
+            className="ink-btn inline-flex items-center gap-1.5 bg-mint px-3 py-2 text-xs font-extrabold text-mint-deep"
+            title="Share your timetable with classmates or join using a code"
+          >
+            <Users className="h-4 w-4" />
+            Section Code
+          </button>
+          <button
+            type="button"
             onClick={() => setPasteOpen(true)}
             className="ink-btn inline-flex items-center gap-1.5 bg-white px-3 py-2 text-xs font-extrabold text-ink"
           >
@@ -1135,6 +1154,17 @@ Return ONLY valid JSON:
           </div>
         </div>
       )}
+
+      <SharedTimetableModal
+        open={shareModalOpen}
+        initialTab={totalWeeklyClasses > 0 ? 'share' : 'join'}
+        hasOwnTimetable={totalWeeklyClasses > 0}
+        defaultTitle={defaultSectionTitle}
+        onClose={() => setShareModalOpen(false)}
+        onJoined={(dash, title) => {
+          onJoinedSharedSection?.(dash, title);
+        }}
+      />
     </div>
   );
 };

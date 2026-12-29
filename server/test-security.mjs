@@ -378,6 +378,53 @@ async function runTests() {
       assert.equal(cleared.json.subjects[0].total, 13);
     });
 
+    await test('Shared section timetable shares metadata only and isolates attendance counts', async () => {
+      // Student B publishes their section timetable
+      const pub = await req(baseUrl, '/api/me/shared-timetable', {
+        method: 'POST',
+        cookie: cookieB,
+        body: { title: 'MECH-3B Official' },
+      });
+      assert.equal(pub.status, 201);
+      const code = pub.json.shared.code;
+      assert.equal(code.length, 6);
+
+      // Student A previews code — ZERO personal/attendance data leaked!
+      const prev = await req(baseUrl, `/api/shared-timetable/${code}`, { cookie: cookieA });
+      assert.equal(prev.status, 200);
+      assert.equal(prev.json.preview.title, 'MECH-3B Official');
+      assert.equal(prev.json.preview.owner_user_id, undefined);
+      assert.equal(prev.json.preview.email, undefined);
+      assert.equal(prev.json.preview.subjects[0].present, undefined);
+      assert.equal(prev.json.preview.subjects[0].total, undefined);
+
+      // Student A joins — gets subject & schedule starting strictly at 0/0!
+      const joined = await req(baseUrl, '/api/me/shared-timetable/join', {
+        method: 'POST',
+        cookie: cookieA,
+        body: { code, replaceExisting: true },
+      });
+      assert.equal(joined.status, 200);
+      assert.equal(joined.json.subjects.length, 1);
+      assert.equal(joined.json.subjects[0].code, 'THERMO');
+      assert.equal(joined.json.subjects[0].present, 0);
+      assert.equal(joined.json.subjects[0].total, 0);
+      assert.ok(joined.json.timetable.length > 0);
+
+      // Student B sees joinCount = 1 and attendance still untouched (11/13)
+      const mine = await req(baseUrl, '/api/me/shared-timetable', { cookie: cookieB });
+      assert.equal(mine.json.shared.joinCount, 1);
+
+      // Student A cannot revoke Student B's code (only owns their own)
+      await req(baseUrl, '/api/me/shared-timetable', { method: 'DELETE', cookie: cookieA });
+      assert.equal((await req(baseUrl, `/api/shared-timetable/${code}`, { cookie: cookieA })).status, 200);
+
+      // Student B revokes code -> 404 for everyone
+      const rev = await req(baseUrl, '/api/me/shared-timetable', { method: 'DELETE', cookie: cookieB });
+      assert.equal(rev.status, 200);
+      assert.equal((await req(baseUrl, `/api/shared-timetable/${code}`, { cookie: cookieA })).status, 404);
+    });
+
     await test('Student B data remains completely untouched after Student A attacks', async () => {
       const dash = await req(baseUrl, '/api/me/dashboard', { cookie: cookieB });
       assert.equal(dash.status, 200);

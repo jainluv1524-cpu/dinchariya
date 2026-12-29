@@ -90,3 +90,23 @@ export interface StudentDashboardResponse {
   holidays?: Holiday[];
   settings: AppSettings;
 }
+
+export interface SharedTimetableInfo {
+  code: string;
+  title: string;
+  joinCount: number;
+  subjectCount: number;
+  classCount: number;
+  updatedAt: number;
+}
+
+export interface SharedTimetablePreview {
+  code: string;
+  title: string;
+  joinCount: number;
+  updatedAt: number;
+  subjectCount: number;
+  classCount: number;
+  subjects: { code: string; name: string; type: 'Lecture' | 'Lab' | 'Tutorial'; color: SubjectColor }[];
+  timetable: { day: DayOfWeek; start: string; end: string; label: string; subjectCode: string }[];
+}

@@ -40,6 +40,7 @@ import {
 } from '../utils/attendance';
 import { TargetCriteriaButton } from './TargetCriteriaButton';
 import { AttendanceCalendar } from './AttendanceCalendar';
+import { WeeklySummaryCard } from './WeeklySummaryCard';
 
 interface TodayDashboardProps {
   subjects: Subject[];
@@ -86,7 +87,7 @@ export const TodayDashboard: React.FC<TodayDashboardProps> = ({
   onOpenShare,
 }) => {
   const todayISO = getTodayISO();
-  const [viewMode, setViewMode] = useState<'today' | 'calendar'>('today');
+  const [viewMode, setViewMode] = useState<'today' | 'calendar' | 'weekly'>('today');
   const [selectedDay, setSelectedDay] = useState<DayOfWeek>(() => getCurrentDayOrMon());
   const [extraModalOpen, setExtraModalOpen] = useState(false);
   const [extraSubjectId, setExtraSubjectId] = useState<string>(subjects[0]?.id ?? '');
@@ -235,6 +236,15 @@ export const TodayDashboard: React.FC<TodayDashboardProps> = ({
             >
               Calendar
             </button>
+            <button
+              type="button"
+              onClick={() => setViewMode('weekly')}
+              className={`rounded-lg px-3 py-1 text-xs font-extrabold transition-colors ${
+                viewMode === 'weekly' ? 'bg-highlight text-ink' : 'text-muted hover:text-ink'
+              }`}
+            >
+              Weekly
+            </button>
           </div>
 
           <button
@@ -248,7 +258,15 @@ export const TodayDashboard: React.FC<TodayDashboardProps> = ({
         </div>
       </div>
 
-      {viewMode === 'calendar' ? (
+      {viewMode === 'weekly' ? (
+        <WeeklySummaryCard
+          subjects={subjects}
+          logs={logs}
+          timetable={timetable}
+          holidays={holidays}
+          targetPercent={targetPercent}
+        />
+      ) : viewMode === 'calendar' ? (
         <AttendanceCalendar
           subjects={subjects}
           timetable={timetable}

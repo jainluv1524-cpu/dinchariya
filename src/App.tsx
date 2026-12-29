@@ -760,6 +760,16 @@ export function App() {
             onAddSubjectQuick={handleAddSubject}
             onBulkImport={handleBulkImport}
             onOpenSettings={() => setSettingsOpen(true)}
+            defaultSectionTitle={[
+              authUser.className,
+              authUser.branch && authUser.semester ? `${authUser.branch} Sem ${authUser.semester}` : '',
+            ]
+              .filter(Boolean)
+              .join(' · ')}
+            onJoinedSharedSection={(nextDash, title) => {
+              setDashboard(nextDash);
+              showToast(`Imported section timetable: ${title}`);
+            }}
           />
         )}
 

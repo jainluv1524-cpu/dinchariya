@@ -117,6 +117,16 @@ export function initDatabase(customDbPath) {
       reset_at INTEGER NOT NULL
     );
 
+    CREATE TABLE IF NOT EXISTS shared_timetables (
+      code TEXT PRIMARY KEY,
+      owner_user_id TEXT NOT NULL UNIQUE REFERENCES users(id) ON DELETE CASCADE,
+      title TEXT NOT NULL,
+      payload_json TEXT NOT NULL,
+      join_count INTEGER NOT NULL DEFAULT 0,
+      created_at INTEGER NOT NULL,
+      updated_at INTEGER NOT NULL
+    );
+
     CREATE INDEX IF NOT EXISTS idx_sessions_user ON sessions(user_id);
     CREATE INDEX IF NOT EXISTS idx_subjects_user ON subjects(user_id);
     CREATE INDEX IF NOT EXISTS idx_slots_user ON time_slots(user_id);

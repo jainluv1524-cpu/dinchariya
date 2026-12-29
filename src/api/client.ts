@@ -2,6 +2,8 @@ import {
   AttendanceStatus,
   AuthUser,
   DayOfWeek,
+  SharedTimetableInfo,
+  SharedTimetablePreview,
   StudentDashboardResponse,
   Subject,
   TimeSlot,
@@ -233,6 +235,26 @@ export const api = {
     }>('/api/me/scan-timetable', {
       method: 'POST',
       body: JSON.stringify({ base64, mimeType }),
+    }),
+
+  // Shared section timetable (code-based, metadata only)
+  getMySharedTimetable: () =>
+    request<{ shared: SharedTimetableInfo | null }>('/api/me/shared-timetable'),
+  publishSharedTimetable: (title?: string) =>
+    request<{ shared: SharedTimetableInfo }>('/api/me/shared-timetable', {
+      method: 'POST',
+      body: JSON.stringify(title ? { title } : {}),
+    }),
+  deleteSharedTimetable: () =>
+    request<{ ok: boolean }>('/api/me/shared-timetable', { method: 'DELETE' }),
+  previewSharedTimetable: (code: string) =>
+    request<{ preview: SharedTimetablePreview }>(
+      `/api/shared-timetable/${encodeURIComponent(code)}`
+    ),
+  joinSharedTimetable: (code: string, replaceExisting = true) =>
+    request<StudentDashboardResponse>('/api/me/shared-timetable/join', {
+      method: 'POST',
+      body: JSON.stringify({ code, replaceExisting }),
     }),
 
   // Clear personal register

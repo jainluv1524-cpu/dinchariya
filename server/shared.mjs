@@ -265,6 +265,22 @@ export function formatTimeLabel(hhmm) {
   return `${h}:${String(m).padStart(2, '0')} ${suffix}`;
 }
 
+export function normalizeShareCode(raw) {
+  return String(raw || '')
+    .toUpperCase()
+    .replace(/[^A-Z0-9]/g, '')
+    .slice(0, 8);
+}
+
+const SHARE_ALPHABET = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
+export function generateShareCode() {
+  let out = '';
+  for (let i = 0; i < 6; i += 1) {
+    out += SHARE_ALPHABET[Math.floor(Math.random() * SHARE_ALPHABET.length)];
+  }
+  return out;
+}
+
 export function clampTargetPercent(value, fallback = 75) {
   const num = Number(value);
   if (!Number.isFinite(num)) return fallback;

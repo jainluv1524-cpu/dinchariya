@@ -1,4 +1,4 @@
-import { DayOfWeek, Subject, SubjectColor, TimetableEntry } from '../types';
+import { AttendanceLog, DayOfWeek, Subject, SubjectColor, TimetableEntry } from '../types';
 
 export const DAYS: DayOfWeek[] = ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
 
@@ -191,6 +191,177 @@ export function getOverallTotals(subjects: Subject[]): { present: number; total:
     }),
     { present: 0, total: 0 }
   );
+}
+
+export interface SubjectWeeklyStat {
+  subject: Subject;
+  weekPresent: number;
+  weekAbsent: number;
+  weekCancelled: number;
+  beforePct: number;
+  currentPct: number;
+  deltaPct: number;
+  targetPct: number;
+  nextWeekClasses: number;
+  canSkipNextWeek: number;
+  mustAttendNextWeek: number;
+  totalSafeSkips: number;
+  totalMustAttend: number;
+}
+
+export interface WeeklySummary {
+  weekStartISO: string;
+  weekEndISO: string;
+  nextWeekStartISO: string;
+  nextWeekEndISO: string;
+  attendedThisWeek: number;
+  absentThisWeek: number;
+  cancelledThisWeek: number;
+  overallBeforePct: number;
+  overallCurrentPct: number;
+  overallDeltaPct: number;
+  nextWeekTotalClasses: number;
+  nextWeekHolidaysExcluded: number;
+  overallCanSkipNextWeek: number;
+  improved: SubjectWeeklyStat[];
+  dropped: SubjectWeeklyStat[];
+  steady: SubjectWeeklyStat[];
+  nextWeekBudget: SubjectWeeklyStat[];
+}
+
+export function calculateWeeklySummary(params: {
+  subjects: Subject[];
+  logs: AttendanceLog[];
+  timetable: TimetableEntry[];
+  holidays?: { date: string; label: string }[];
+  targetPercent: number;
+  todayISO?: string;
+}): WeeklySummary {
+  const { subjects, logs, timetable, holidays = [], targetPercent } = params;
+  const todayISO = params.todayISO ?? getTodayISO();
+  const weekStartISO = addDaysISO(todayISO, -6);
+  const weekEndISO = todayISO;
+
+  // Next week: upcoming Monday through Saturday
+  const [ty, tm, td] = todayISO.split('-').map(Number);
+  const todayDow = new Date(ty, tm - 1, td).getDay(); // 0=Sun..6=Sat
+  const daysUntilNextMon = todayDow === 0 ? 1 : 8 - todayDow;
+  const nextWeekStartISO = addDaysISO(todayISO, daysUntilNextMon);
+  const nextWeekEndISO = addDaysISO(nextWeekStartISO, 5); // Mon..Sat
+
+  const holidaySet = new Set(holidays.map((h) => h.date));
+
+  // Count scheduled classes per subject for next week (Mon..Sat, skipping holidays)
+  const nextWeekCountBySub = new Map<string, number>();
+  let nextWeekTotalClasses = 0;
+  let nextWeekHolidaysExcluded = 0;
+  for (let i = 0; i < 6; i += 1) {
+    const iso = addDaysISO(nextWeekStartISO, i);
+    const dow = getDayOfWeekFromISO(iso);
+    if (!dow) continue;
+    const dayEntries = timetable.filter((t) => t.day === dow);
+    if (holidaySet.has(iso)) {
+      if (dayEntries.length > 0) nextWeekHolidaysExcluded += 1;
+      continue;
+    }
+    for (const e of dayEntries) {
+      nextWeekCountBySub.set(e.subjectId, (nextWeekCountBySub.get(e.subjectId) ?? 0) + 1);
+      nextWeekTotalClasses += 1;
+    }
+  }
+
+  // Group past-7-day logs by subject
+  const weekLogsBySub = new Map<string, { p: number; a: number; c: number }>();
+  let attendedThisWeek = 0;
+  let absentThisWeek = 0;
+  let cancelledThisWeek = 0;
+
+  for (const log of logs) {
+    if (log.date < weekStartISO || log.date > weekEndISO) continue;
+    const bucket = weekLogsBySub.get(log.subjectId) ?? { p: 0, a: 0, c: 0 };
+    if (log.status === 'present') {
+      bucket.p += 1;
+      attendedThisWeek += 1;
+    } else if (log.status === 'absent') {
+      bucket.a += 1;
+      absentThisWeek += 1;
+    } else {
+      bucket.c += 1;
+      cancelledThisWeek += 1;
+    }
+    weekLogsBySub.set(log.subjectId, bucket);
+  }
+
+  const stats: SubjectWeeklyStat[] = subjects.map((subject) => {
+    const w = weekLogsBySub.get(subject.id) ?? { p: 0, a: 0, c: 0 };
+    const beforePresent = Math.max(0, subject.present - w.p);
+    const beforeTotal = Math.max(0, subject.total - (w.p + w.a));
+    const currentPct = calcPercentage(subject.present, subject.total);
+    const beforePct = beforeTotal > 0 ? calcPercentage(beforePresent, beforeTotal) : currentPct;
+    const deltaPct =
+      w.p + w.a > 0 && beforeTotal > 0
+        ? Math.round((currentPct - beforePct) * 10) / 10
+        : w.p > 0 && beforeTotal === 0
+          ? 0
+          : 0;
+
+    const targetPct = subject.targetOverride ?? targetPercent;
+    const verdict = calculateBunkVerdict(subject.present, subject.total, targetPct);
+    const nextWeekClasses = nextWeekCountBySub.get(subject.id) ?? 0;
+    const totalSafeSkips = verdict.status === 'safe' ? verdict.canBunk : 0;
+    const totalMustAttend = verdict.status === 'danger' ? verdict.mustAttend : 0;
+
+    return {
+      subject,
+      weekPresent: w.p,
+      weekAbsent: w.a,
+      weekCancelled: w.c,
+      beforePct,
+      currentPct,
+      deltaPct,
+      targetPct,
+      nextWeekClasses,
+      canSkipNextWeek: Math.min(nextWeekClasses, totalSafeSkips),
+      mustAttendNextWeek: Math.min(nextWeekClasses, totalMustAttend),
+      totalSafeSkips,
+      totalMustAttend,
+    };
+  });
+
+  const overall = getOverallTotals(subjects);
+  const overallCurrentPct = calcPercentage(overall.present, overall.total);
+  const overallBeforeTotal = Math.max(0, overall.total - (attendedThisWeek + absentThisWeek));
+  const overallBeforePresent = Math.max(0, overall.present - attendedThisWeek);
+  const overallBeforePct =
+    overallBeforeTotal > 0 ? calcPercentage(overallBeforePresent, overallBeforeTotal) : overallCurrentPct;
+  const overallDeltaPct =
+    attendedThisWeek + absentThisWeek > 0 && overallBeforeTotal > 0
+      ? Math.round((overallCurrentPct - overallBeforePct) * 10) / 10
+      : 0;
+
+  const overallVerdict = calculateBunkVerdict(overall.present, overall.total, targetPercent);
+  const overallSafeSkips = overallVerdict.status === 'safe' ? overallVerdict.canBunk : 0;
+  const overallCanSkipNextWeek = Math.min(nextWeekTotalClasses, overallSafeSkips);
+
+  return {
+    weekStartISO,
+    weekEndISO,
+    nextWeekStartISO,
+    nextWeekEndISO,
+    attendedThisWeek,
+    absentThisWeek,
+    cancelledThisWeek,
+    overallBeforePct,
+    overallCurrentPct,
+    overallDeltaPct,
+    nextWeekTotalClasses,
+    nextWeekHolidaysExcluded,
+    overallCanSkipNextWeek,
+    improved: stats.filter((s) => s.deltaPct > 0).sort((a, b) => b.deltaPct - a.deltaPct),
+    dropped: stats.filter((s) => s.deltaPct < 0).sort((a, b) => a.deltaPct - b.deltaPct),
+    steady: stats.filter((s) => s.deltaPct === 0),
+    nextWeekBudget: [...stats].sort((a, b) => b.nextWeekClasses - a.nextWeekClasses),
+  };
 }
 
 export function getTodayISO(): string {

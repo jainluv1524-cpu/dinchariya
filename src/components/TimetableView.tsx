@@ -70,7 +70,7 @@ async function compressImageForAi(dataUrl: string): Promise<{ base64: string; mi
   });
   const srcW = img.naturalWidth || img.width;
   const srcH = img.naturalHeight || img.height;
-  const maxDim = 1600;
+  const maxDim = 1280;
   const scale = Math.min(1, maxDim / Math.max(srcW, srcH, 1));
   const w = Math.max(1, Math.round(srcW * scale));
   const h = Math.max(1, Math.round(srcH * scale));
@@ -82,7 +82,7 @@ async function compressImageForAi(dataUrl: string): Promise<{ base64: string; mi
   ctx.fillStyle = '#ffffff';
   ctx.fillRect(0, 0, w, h);
   ctx.drawImage(img, 0, 0, w, h);
-  const compressed = canvas.toDataURL('image/jpeg', 0.85);
+  const compressed = canvas.toDataURL('image/jpeg', 0.8);
   return { base64: compressed.split(',')[1] ?? '', mimeType: 'image/jpeg' };
 }
 

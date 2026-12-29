@@ -4,8 +4,8 @@ export const VALID_SUBJECT_TYPES = new Set(['Lecture', 'Lab', 'Tutorial']);
 export const VALID_DAYS = new Set(['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat']);
 
 export const GEMINI_OCR_MODELS = [
+  'gemini-flash-lite-latest',
   'gemini-flash-latest',
-  'gemini-3.8-flash',
   'gemini-2.5-flash',
 ];
 
@@ -55,30 +55,44 @@ export async function runGeminiTimetableOcr({ apiKey, base64, mimeType }) {
   let lastDetail = 'No Gemini model responded.';
 
   for (const model of GEMINI_OCR_MODELS) {
-    const apiRes = await fetch(
-      `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent`,
-      {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          'x-goog-api-key': apiKey,
-        },
-        body: JSON.stringify({
-          contents: [
-            {
-              parts: [
-                { text: TIMETABLE_OCR_PROMPT },
-                { inline_data: { mime_type: mimeType, data: base64 } },
-              ],
-            },
-          ],
-          generationConfig: {
-            responseMimeType: 'application/json',
-            temperature: 0.1,
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 14000);
+    let apiRes;
+    try {
+      apiRes = await fetch(
+        `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent`,
+        {
+          method: 'POST',
+          signal: controller.signal,
+          headers: {
+            'Content-Type': 'application/json',
+            'x-goog-api-key': apiKey,
           },
-        }),
-      }
-    );
+          body: JSON.stringify({
+            contents: [
+              {
+                parts: [
+                  { text: TIMETABLE_OCR_PROMPT },
+                  { inline_data: { mime_type: mimeType, data: base64 } },
+                ],
+              },
+            ],
+            generationConfig: {
+              responseMimeType: 'application/json',
+              temperature: 0.1,
+              maxOutputTokens: 1500,
+              thinkingConfig: { thinkingBudget: 0 },
+            },
+          }),
+        }
+      );
+    } catch (fetchErr) {
+      lastStatus = 504;
+      lastDetail = fetchErr?.name === 'AbortError' ? `${model} timed out` : String(fetchErr?.message || fetchErr);
+      continue;
+    } finally {
+      clearTimeout(timer);
+    }
 
     if (apiRes.ok) {
       const ocrJson = await apiRes.json();
@@ -92,6 +106,40 @@ export async function runGeminiTimetableOcr({ apiKey, base64, mimeType }) {
       lastDetail = errBody?.error?.message || `HTTP ${apiRes.status}`;
     } catch {
       lastDetail = `HTTP ${apiRes.status}`;
+    }
+
+    // If model rejects thinkingConfig, retry same model cleanly without thinkingConfig
+    if (apiRes.status === 400 && /thinking/i.test(lastDetail)) {
+      const retryRes = await fetch(
+        `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent`,
+        {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            'x-goog-api-key': apiKey,
+          },
+          body: JSON.stringify({
+            contents: [
+              {
+                parts: [
+                  { text: TIMETABLE_OCR_PROMPT },
+                  { inline_data: { mime_type: mimeType, data: base64 } },
+                ],
+              },
+            ],
+            generationConfig: {
+              responseMimeType: 'application/json',
+              temperature: 0.1,
+              maxOutputTokens: 1500,
+            },
+          }),
+        }
+      );
+      if (retryRes.ok) {
+        const ocrJson = await retryRes.json();
+        const rawText = ocrJson?.candidates?.[0]?.content?.parts?.[0]?.text ?? '';
+        return parseGeminiJsonResponse(rawText);
+      }
     }
 
     // Stop retrying on auth errors (bad API key) — retrying won't help

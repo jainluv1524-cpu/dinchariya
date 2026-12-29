@@ -27,7 +27,6 @@ import {
   clampTargetPercent,
   formatTimeLabel,
   matchPath,
-  sendPasswordResetEmail,
 } from '../server/shared.mjs';
 
 let schemaReadyPromise = null;
@@ -154,14 +153,6 @@ async function ensureSchema(sql) {
           date TEXT NOT NULL,
           label TEXT NOT NULL,
           UNIQUE(user_id, date)
-        )
-      `;
-      await sql`
-        CREATE TABLE IF NOT EXISTS password_resets (
-          token_hash TEXT PRIMARY KEY,
-          user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
-          expires_at BIGINT NOT NULL,
-          created_at BIGINT NOT NULL
         )
       `;
       await sql`
@@ -547,74 +538,6 @@ export default async function handler(req, res) {
         await sql`DELETE FROM sessions WHERE id = ${hashSessionToken(rawToken)}`;
       }
       return sendJson(res, 200, { ok: true }, { 'Set-Cookie': buildClearSessionCookie() });
-    }
-
-    if (method === 'POST' && pathname === '/api/auth/forgot-password') {
-      const fpLimit = await checkDbRateLimit(sql, `forgot:${getClientIp(req)}`, 5, 60 * 1000);
-      if (!fpLimit.allowed) {
-        return sendJson(
-          res,
-          429,
-          { error: `Too many requests. Wait ${fpLimit.retryAfterSec}s and try again.` },
-          { 'Retry-After': String(fpLimit.retryAfterSec) }
-        );
-      }
-      const body = await readJsonBody(req);
-      const email = sanitizeEmail(body.email);
-      if (!isValidEmail(email)) {
-        return sendJson(res, 400, { error: 'Please enter a valid email address.' });
-      }
-      if (!process.env.RESEND_API_KEY || !process.env.EMAIL_FROM) {
-        return sendJson(res, 503, {
-          error:
-            'Email reset is not configured yet (add RESEND_API_KEY and EMAIL_FROM in Vercel env vars, or sign in with Google).',
-        });
-      }
-      const rows = await sql`SELECT id, password_hash FROM users WHERE email = ${email}`;
-      if (rows[0] && rows[0].password_hash !== GOOGLE_OAUTH_SENTINEL) {
-        const rawToken = generateSessionToken();
-        const tokenHash = hashSessionToken(rawToken);
-        await sql`DELETE FROM password_resets WHERE user_id = ${rows[0].id}`;
-        await sql`
-          INSERT INTO password_resets (token_hash, user_id, expires_at, created_at)
-          VALUES (${tokenHash}, ${rows[0].id}, ${Date.now() + 60 * 60 * 1000}, ${Date.now()})
-        `;
-        const origin = req.headers.origin || `https://${req.headers.host || 'localhost'}`;
-        await sendPasswordResetEmail({
-          to: email,
-          resetUrl: `${origin}/?resetToken=${encodeURIComponent(rawToken)}`,
-        });
-      }
-      return sendJson(res, 200, {
-        ok: true,
-        message: 'If an email/password account exists, a reset link has been sent.',
-      });
-    }
-
-    if (method === 'POST' && pathname === '/api/auth/reset-password') {
-      const body = await readJsonBody(req);
-      const token = String(body.token ?? '');
-      const newPassword = String(body.newPassword ?? '');
-      if (!token || newPassword.length < 8) {
-        return sendJson(res, 400, {
-          error: 'Valid reset token and a new password (min 8 characters) are required.',
-        });
-      }
-      const tokenHash = hashSessionToken(token);
-      const rows = await sql`
-        SELECT user_id, expires_at FROM password_resets WHERE token_hash = ${tokenHash}
-      `;
-      const row = rows[0];
-      if (!row || Number(row.expires_at) < Date.now()) {
-        if (row) await sql`DELETE FROM password_resets WHERE token_hash = ${tokenHash}`;
-        return sendJson(res, 400, { error: 'Reset link is invalid or expired.' });
-      }
-      await sql.transaction([
-        sql`UPDATE users SET password_hash = ${hashPassword(newPassword)} WHERE id = ${row.user_id}`,
-        sql`DELETE FROM password_resets WHERE user_id = ${row.user_id}`,
-        sql`DELETE FROM sessions WHERE user_id = ${row.user_id}`,
-      ]);
-      return sendJson(res, 200, { ok: true });
     }
 
     if (method === 'GET' && pathname === '/api/auth/me') {

@@ -404,40 +404,6 @@ async function runTests() {
       assert.equal(after.status, 401);
     });
 
-    await test('Forgot-password rejects invalid email (400) and reports 503 when Resend is unset', async () => {
-      const bad = await req(baseUrl, '/api/auth/forgot-password', {
-        method: 'POST',
-        body: { email: 'not-an-email' },
-      });
-      assert.equal(bad.status, 400);
-
-      const prevKey = process.env.RESEND_API_KEY;
-      const prevFrom = process.env.EMAIL_FROM;
-      delete process.env.RESEND_API_KEY;
-      delete process.env.EMAIL_FROM;
-      const uncfg = await req(baseUrl, '/api/auth/forgot-password', {
-        method: 'POST',
-        body: { email: 'aarav@college.edu' },
-      });
-      assert.equal(uncfg.status, 503);
-      if (prevKey !== undefined) process.env.RESEND_API_KEY = prevKey;
-      if (prevFrom !== undefined) process.env.EMAIL_FROM = prevFrom;
-    });
-
-    await test('Reset-password rejects missing/short password and invalid token (400)', async () => {
-      const shortPw = await req(baseUrl, '/api/auth/reset-password', {
-        method: 'POST',
-        body: { token: 'fake-token', newPassword: 'short' },
-      });
-      assert.equal(shortPw.status, 400);
-
-      const badTok = await req(baseUrl, '/api/auth/reset-password', {
-        method: 'POST',
-        body: { token: 'nonexistent-reset-token', newPassword: 'ValidPassword@1' },
-      });
-      assert.equal(badTok.status, 400);
-    });
-
     await test('Rate limiter returns 429 after repeated failed logins', async () => {
       let lastStatus = 0;
       for (let i = 0; i < 14; i += 1) {

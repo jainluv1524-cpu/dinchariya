@@ -12,7 +12,6 @@ import {
   clampTargetPercent,
   formatTimeLabel,
   matchPath,
-  sendPasswordResetEmail,
 } from './shared.mjs';
 import {
   GOOGLE_OAUTH_SENTINEL,
@@ -501,82 +500,6 @@ function getDbRateLimit(bucketKey, maxAttempts, windowMs) {
           db.prepare('DELETE FROM sessions WHERE id = ?').run(hashSessionToken(rawToken));
         }
         return sendJson(res, 200, { ok: true }, { 'Set-Cookie': buildClearSessionCookie() });
-      }
-
-      if (method === 'POST' && pathname === '/api/auth/forgot-password') {
-        const fpLimit = getDbRateLimit(`forgot:${getClientIp(req)}`, 5, 60 * 1000);
-        if (!fpLimit.allowed) {
-          return sendJson(
-            res,
-            429,
-            { error: `Too many requests. Wait ${fpLimit.retryAfterSec}s and try again.` },
-            { 'Retry-After': String(fpLimit.retryAfterSec) }
-          );
-        }
-        const body = await readJsonBody(req);
-        const email = sanitizeEmail(body.email);
-        if (!isValidEmail(email)) {
-          return sendJson(res, 400, { error: 'Please enter a valid email address.' });
-        }
-        if (!process.env.RESEND_API_KEY || !process.env.EMAIL_FROM) {
-          return sendJson(res, 503, {
-            error:
-              'Email reset is not configured yet (add RESEND_API_KEY and EMAIL_FROM in Vercel env vars, or sign in with Google).',
-          });
-        }
-        const userRow = db
-          .prepare('SELECT id, password_hash FROM users WHERE email = ?')
-          .get(email);
-        if (userRow && userRow.password_hash !== GOOGLE_OAUTH_SENTINEL) {
-          const rawToken = generateSessionToken();
-          const tokenHash = hashSessionToken(rawToken);
-          db.prepare('DELETE FROM password_resets WHERE user_id = ?').run(userRow.id);
-          db.prepare(
-            'INSERT INTO password_resets (token_hash, user_id, expires_at, created_at) VALUES (?, ?, ?, ?)'
-          ).run(tokenHash, userRow.id, Date.now() + 60 * 60 * 1000, Date.now());
-          const origin = req.headers.origin || `https://${req.headers.host || 'localhost'}`;
-          await sendPasswordResetEmail({
-            to: email,
-            resetUrl: `${origin}/?resetToken=${encodeURIComponent(rawToken)}`,
-          });
-        }
-        return sendJson(res, 200, {
-          ok: true,
-          message: 'If an email/password account exists, a reset link has been sent.',
-        });
-      }
-
-      if (method === 'POST' && pathname === '/api/auth/reset-password') {
-        const body = await readJsonBody(req);
-        const token = String(body.token ?? '');
-        const newPassword = String(body.newPassword ?? '');
-        if (!token || newPassword.length < 8) {
-          return sendJson(res, 400, {
-            error: 'Valid reset token and a new password (min 8 characters) are required.',
-          });
-        }
-        const tokenHash = hashSessionToken(token);
-        const row = db
-          .prepare('SELECT user_id, expires_at FROM password_resets WHERE token_hash = ?')
-          .get(tokenHash);
-        if (!row || row.expires_at < Date.now()) {
-          if (row) db.prepare('DELETE FROM password_resets WHERE token_hash = ?').run(tokenHash);
-          return sendJson(res, 400, { error: 'Reset link is invalid or expired.' });
-        }
-        db.exec('BEGIN');
-        try {
-          db.prepare('UPDATE users SET password_hash = ? WHERE id = ?').run(
-            hashPassword(newPassword),
-            row.user_id
-          );
-          db.prepare('DELETE FROM password_resets WHERE user_id = ?').run(row.user_id);
-          db.prepare('DELETE FROM sessions WHERE user_id = ?').run(row.user_id);
-          db.exec('COMMIT');
-        } catch (err) {
-          db.exec('ROLLBACK');
-          throw err;
-        }
-        return sendJson(res, 200, { ok: true });
       }
 
       if (method === 'GET' && pathname === '/api/auth/me') {

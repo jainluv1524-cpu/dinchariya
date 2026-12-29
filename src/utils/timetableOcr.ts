@@ -760,6 +760,15 @@ export async function runOnDeviceTimetableOcr(
     }
 
     return { rawText, ...best };
+  } catch (err) {
+    // Evict cached worker if recognition crashed so next scan starts cleanly
+    cachedWorkerPromise = null;
+    try {
+      await worker.terminate();
+    } catch {
+      // ignore cleanup error
+    }
+    throw err;
   } finally {
     cachedProgressCb = null;
   }

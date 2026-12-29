@@ -80,7 +80,7 @@ export async function runGeminiTimetableOcr({ apiKey, base64, mimeType }) {
             generationConfig: {
               responseMimeType: 'application/json',
               temperature: 0.1,
-              maxOutputTokens: 1500,
+              maxOutputTokens: 4096,
               thinkingConfig: { thinkingBudget: 0 },
             },
           }),
@@ -110,35 +110,55 @@ export async function runGeminiTimetableOcr({ apiKey, base64, mimeType }) {
 
     // If model rejects thinkingConfig, retry same model cleanly without thinkingConfig
     if (apiRes.status === 400 && /thinking/i.test(lastDetail)) {
-      const retryRes = await fetch(
-        `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent`,
-        {
-          method: 'POST',
-          headers: {
-            'Content-Type': 'application/json',
-            'x-goog-api-key': apiKey,
-          },
-          body: JSON.stringify({
-            contents: [
-              {
-                parts: [
-                  { text: TIMETABLE_OCR_PROMPT },
-                  { inline_data: { mime_type: mimeType, data: base64 } },
-                ],
-              },
-            ],
-            generationConfig: {
-              responseMimeType: 'application/json',
-              temperature: 0.1,
-              maxOutputTokens: 1500,
+      const retryCtrl = new AbortController();
+      const retryTimer = setTimeout(() => retryCtrl.abort(), 14000);
+      try {
+        const retryRes = await fetch(
+          `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent`,
+          {
+            method: 'POST',
+            signal: retryCtrl.signal,
+            headers: {
+              'Content-Type': 'application/json',
+              'x-goog-api-key': apiKey,
             },
-          }),
+            body: JSON.stringify({
+              contents: [
+                {
+                  parts: [
+                    { text: TIMETABLE_OCR_PROMPT },
+                    { inline_data: { mime_type: mimeType, data: base64 } },
+                  ],
+                },
+              ],
+              generationConfig: {
+                responseMimeType: 'application/json',
+                temperature: 0.1,
+                maxOutputTokens: 4096,
+              },
+            }),
+          }
+        );
+        if (retryRes.ok) {
+          const ocrJson = await retryRes.json();
+          const rawText = ocrJson?.candidates?.[0]?.content?.parts?.[0]?.text ?? '';
+          return parseGeminiJsonResponse(rawText);
         }
-      );
-      if (retryRes.ok) {
-        const ocrJson = await retryRes.json();
-        const rawText = ocrJson?.candidates?.[0]?.content?.parts?.[0]?.text ?? '';
-        return parseGeminiJsonResponse(rawText);
+        lastStatus = retryRes.status;
+        try {
+          const retryErr = await retryRes.json();
+          lastDetail = retryErr?.error?.message || `HTTP ${retryRes.status}`;
+        } catch {
+          lastDetail = `HTTP ${retryRes.status}`;
+        }
+      } catch (retryFetchErr) {
+        lastStatus = 504;
+        lastDetail =
+          retryFetchErr?.name === 'AbortError'
+            ? `${model} timed out`
+            : String(retryFetchErr?.message || retryFetchErr);
+      } finally {
+        clearTimeout(retryTimer);
       }
     }
 

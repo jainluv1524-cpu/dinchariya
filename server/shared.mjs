@@ -4,10 +4,85 @@ export const VALID_SUBJECT_TYPES = new Set(['Lecture', 'Lab', 'Tutorial']);
 export const VALID_DAYS = new Set(['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat']);
 
 export const GEMINI_OCR_MODELS = [
-  'gemini-flash-lite-latest',
   'gemini-flash-latest',
-  'gemini-2.5-flash',
+  'gemini-flash-lite-latest',
+  'gemini-3.8-flash',
 ];
+
+const MODEL_CACHE_TTL_MS = 60 * 60 * 1000;
+let cachedModels = null;
+let cachedModelsAt = 0;
+
+/**
+ * Dynamically discovers active multimodal Gemini Flash models enabled for the API key
+ * so deprecated/renamed model IDs never break timetable scanning.
+ */
+async function resolveGeminiVisionModels(apiKey) {
+  if (cachedModels && Date.now() - cachedModelsAt < MODEL_CACHE_TTL_MS) {
+    return cachedModels;
+  }
+
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), 5000);
+  try {
+    const res = await fetch('https://generativelanguage.googleapis.com/v1beta/models?pageSize=100', {
+      signal: controller.signal,
+      headers: { 'x-goog-api-key': apiKey },
+    });
+    if (!res.ok) return GEMINI_OCR_MODELS;
+    const data = await res.json();
+    const list = Array.isArray(data?.models) ? data.models : [];
+
+    const valid = list
+      .filter((m) => {
+        const methods = m?.supportedGenerationMethods || [];
+        if (!methods.includes('generateContent')) return false;
+        const id = String(m?.name || '').replace(/^models\//, '').toLowerCase();
+        if (!id.startsWith('gemini-')) return false;
+        // Skip retired, preview/exp, TTS, embedding, image-gen, audio-only, robotics, computer-use
+        if (
+          id.includes('embedding') ||
+          id.includes('tts') ||
+          id.includes('imagen') ||
+          id.includes('veo') ||
+          id.includes('audio') ||
+          id.includes('robotics') ||
+          id.includes('computer-use') ||
+          id.includes('gemma') ||
+          id.includes('live') ||
+          id.includes('2.0-flash') ||
+          id.includes('1.5-') ||
+          id.includes('1.0-')
+        ) {
+          return false;
+        }
+        return id.includes('flash');
+      })
+      .map((m) => String(m.name).replace(/^models\//, ''));
+
+    // Prioritize fastest stable Flash models first
+    const score = (id) => {
+      if (id === 'gemini-flash-lite-latest') return 0;
+      if (id === 'gemini-flash-latest') return 1;
+      if (/flash-lite/.test(id) && !/preview|exp/.test(id)) return 2;
+      if (/flash/.test(id) && !/preview|exp|image/.test(id)) return 3;
+      if (!/preview|exp/.test(id)) return 4;
+      return 5;
+    };
+
+    valid.sort((a, b) => score(a) - score(b) || b.localeCompare(a));
+    if (valid.length > 0) {
+      cachedModels = Array.from(new Set([...valid, ...GEMINI_OCR_MODELS])).slice(0, 5);
+      cachedModelsAt = Date.now();
+      return cachedModels;
+    }
+  } catch {
+    // Fall back silently to default list if ListModels is slow/blocked
+  } finally {
+    clearTimeout(timer);
+  }
+  return GEMINI_OCR_MODELS;
+}
 
 export const TIMETABLE_OCR_PROMPT = `Extract the complete weekly college class timetable from this image.
 Carefully handle complex tables:
@@ -53,8 +128,9 @@ export function parseGeminiJsonResponse(rawText) {
 export async function runGeminiTimetableOcr({ apiKey, base64, mimeType }) {
   let lastStatus = 502;
   let lastDetail = 'No Gemini model responded.';
+  const candidateModels = await resolveGeminiVisionModels(apiKey);
 
-  for (const model of GEMINI_OCR_MODELS) {
+  for (const model of candidateModels) {
     const controller = new AbortController();
     const timer = setTimeout(() => controller.abort(), 14000);
     let apiRes;
@@ -165,6 +241,10 @@ export async function runGeminiTimetableOcr({ apiKey, base64, mimeType }) {
     // Stop retrying on auth errors (bad API key) — retrying won't help
     if (apiRes.status === 400 && /api.?key/i.test(lastDetail)) break;
     if (apiRes.status === 401 || apiRes.status === 403) break;
+    // Invalidate model cache if Google retired/moved a model so next call re-discovers
+    if (apiRes.status === 404 || /deprecated|no longer available|not found/i.test(lastDetail)) {
+      cachedModels = null;
+    }
   }
 
   const err = new Error(`Gemini AI (${lastStatus}): ${lastDetail}`);

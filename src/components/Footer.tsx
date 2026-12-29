@@ -106,9 +106,15 @@ export const Footer: React.FC<FooterProps> = ({
         <div className="mt-8 flex flex-col gap-2 border-t-2 border-dashed border-ink/15 pt-5 text-[11px] font-semibold text-muted sm:flex-row sm:items-center sm:justify-between">
           <p>© {year} DinChariya. All rights reserved.</p>
           <p className="flex flex-wrap items-center gap-x-2 gap-y-1">
-            <span>Built by Luv Jain</span>
+            <a href="/privacy.html" className="hover:text-ink hover:underline">
+              Privacy Policy
+            </a>
             <span aria-hidden="true">·</span>
-            <span>Private Student Data</span>
+            <a href="/terms.html" className="hover:text-ink hover:underline">
+              Terms of Service
+            </a>
+            <span aria-hidden="true">·</span>
+            <span>Built by Luv Jain</span>
           </p>
         </div>
       </div>

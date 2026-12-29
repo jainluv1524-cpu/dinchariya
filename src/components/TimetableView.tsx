@@ -325,10 +325,22 @@ Use short subject codes (max 8 chars, uppercase). Use null for free periods.`;
               kind: 'success',
               text: `Detected ${ocr.detectedClasses} classes across ${ocr.detectedDays} day(s) on-device! Review & click Import Timetable.`,
             });
-          } else {
+          } else if (ocr.rawText.trim()) {
+            const cleanLines = ocr.rawText
+              .split(/\r?\n/)
+              .map((l) => l.trim())
+              .filter(Boolean)
+              .join('\n');
+            setPasteText(cleanLines);
+            setPasteOpen(true);
             setScanStatus({
               kind: 'info',
-              text: 'Could not detect a clear day-wise table. Try a sharper/cropped photo or add classes manually below.',
+              text: 'Text scanned, but day/time columns were unclear. Edit lines into "Mon: 09:00-10:00 SUB1, ..." and click Import.',
+            });
+          } else {
+            setScanStatus({
+              kind: 'error',
+              text: 'No readable text found in photo. Try cropping tightly to the timetable with sharper resolution.',
             });
           }
           return;

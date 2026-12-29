@@ -13,6 +13,9 @@ export interface AuthUser {
   branch: string;
   semester: number;
   targetPercent: number;
+  authProvider?: 'password' | 'google';
+  hasPassword?: boolean;
+  needsOnboarding?: boolean;
   createdAt: number;
 }
 

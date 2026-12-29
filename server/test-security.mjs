@@ -63,6 +63,23 @@ async function runTests() {
       assert.equal(r.status, 401);
     });
 
+    await test('Auth config returns safe public googleClientId', async () => {
+      const r = await req(baseUrl, '/api/auth/config');
+      assert.equal(r.status, 200);
+      assert.equal(typeof r.json.googleClientId, 'string');
+    });
+
+    await test('Google auth returns 503 when GOOGLE_CLIENT_ID is not configured', async () => {
+      const prev = process.env.GOOGLE_CLIENT_ID;
+      delete process.env.GOOGLE_CLIENT_ID;
+      const r = await req(baseUrl, '/api/auth/google', {
+        method: 'POST',
+        body: { credential: 'fake-jwt' },
+      });
+      assert.equal(r.status, 503);
+      if (prev !== undefined) process.env.GOOGLE_CLIENT_ID = prev;
+    });
+
     await test('Faculty and Admin routes do not exist (404)', async () => {
       assert.equal((await req(baseUrl, '/api/faculty/assignments')).status, 404);
       assert.equal((await req(baseUrl, '/api/admin/overview')).status, 404);

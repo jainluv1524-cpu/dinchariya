@@ -131,3 +131,54 @@ export function isSafeOrigin(req, allowedOrigins = new Set()) {
     return false;
   }
 }
+
+export const GOOGLE_OAUTH_SENTINEL = '!google-oauth-only!';
+
+/**
+ * Verifies a Google Identity Services ID token (JWT) via Google's tokeninfo endpoint.
+ * Checks audience, issuer, email_verified, and expiration strictly on the server.
+ */
+export async function verifyGoogleIdToken(idToken, expectedClientId) {
+  if (!idToken || typeof idToken !== 'string') {
+    throw new Error('Missing Google credential token.');
+  }
+  if (!expectedClientId) {
+    const err = new Error('Google Sign-In is not configured on the server.');
+    err.status = 503;
+    throw err;
+  }
+
+  const res = await fetch(
+    `https://oauth2.googleapis.com/tokeninfo?id_token=${encodeURIComponent(idToken)}`
+  );
+  if (!res.ok) {
+    const err = new Error('Invalid or expired Google token.');
+    err.status = 401;
+    throw err;
+  }
+
+  const payload = await res.json();
+  const validIssuer =
+    payload.iss === 'https://accounts.google.com' || payload.iss === 'accounts.google.com';
+  const emailVerified =
+    payload.email_verified === true || payload.email_verified === 'true';
+  const expMs = Number(payload.exp) * 1000;
+
+  if (!validIssuer || payload.aud !== expectedClientId || !emailVerified || !expMs || expMs <= Date.now()) {
+    const err = new Error('Google token verification failed.');
+    err.status = 401;
+    throw err;
+  }
+
+  const email = sanitizeEmail(payload.email);
+  const sub = String(payload.sub || '').trim();
+  const name = String(payload.name || payload.given_name || email.split('@')[0] || 'Student').trim().slice(0, 80);
+
+  if (!email || !sub) {
+    const err = new Error('Google token missing required profile fields.');
+    err.status = 401;
+    throw err;
+  }
+
+  return { sub, email, name };
+}

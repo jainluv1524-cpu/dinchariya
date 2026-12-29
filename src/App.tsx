@@ -51,6 +51,13 @@ export function App() {
   const [notificationsEnabled, setNotificationsEnabled] = useState(false);
   const [geminiApiKey, setGeminiApiKey] = useState('');
 
+  // Onboarding form state for brand-new Google Sign-Up users
+  const [obRoll, setObRoll] = useState('');
+  const [obClass, setObClass] = useState('');
+  const [obBranch, setObBranch] = useState('');
+  const [obSem, setObSem] = useState('');
+  const [obSaving, setObSaving] = useState(false);
+
   const showToast = useCallback((message: string, undoLogId?: string) => {
     setToast({ message, undoLogId });
   }, []);
@@ -400,8 +407,8 @@ export function App() {
     showToast('Password updated');
   };
 
-  const handleDeleteAccount = async (password: string) => {
-    await api.deleteAccount(password);
+  const handleDeleteAccount = async (payload: { password?: string; confirmText?: string }) => {
+    await api.deleteAccount(payload);
     setAuthUser(null);
     setDashboard(null);
     setSettingsOpen(false);
@@ -463,6 +470,115 @@ export function App() {
 
   if (!authUser) {
     return <AuthGate onAuthenticated={handleAuthenticated} />;
+  }
+
+  // 1-step profile completion for brand-new Google Sign-Up users
+  if (authUser.needsOnboarding) {
+    return (
+      <div className="register-margin flex min-h-screen flex-col items-center px-4 py-8 sm:justify-center sm:py-12">
+        <div className="ink-card tape-strip w-full max-w-md p-6 sm:p-7">
+          <h1 className="font-hand text-3xl font-bold text-ink">Complete Your Profile</h1>
+          <p className="mt-1 text-xs font-semibold text-muted">
+            Signed in as {authUser.fullName} ({authUser.email}). Enter your academic details to finish setup.
+          </p>
+          <form
+            onSubmit={async (e) => {
+              e.preventDefault();
+              setObSaving(true);
+              try {
+                const res = await api.updateMySettings({
+                  rollNumber: obRoll,
+                  className: obClass,
+                  branch: obBranch,
+                  semester: Number(obSem) || 1,
+                });
+                setAuthUser(res.user);
+                await loadDashboard(res.user);
+              } catch (err) {
+                refreshAfterError(err);
+              } finally {
+                setObSaving(false);
+              }
+            }}
+            className="mt-4 space-y-3.5"
+          >
+            <div className="grid grid-cols-2 gap-3">
+              <div>
+                <label className="text-xs font-bold uppercase tracking-wider text-muted">
+                  Roll Number
+                </label>
+                <input
+                  type="text"
+                  required
+                  value={obRoll}
+                  onChange={(e) => setObRoll(e.target.value)}
+                  placeholder="Roll number"
+                  className="mt-1 w-full rounded-lg border-2 border-ink bg-white px-3 py-2 text-sm font-bold uppercase"
+                />
+              </div>
+              <div>
+                <label className="text-xs font-bold uppercase tracking-wider text-muted">
+                  Class / Section
+                </label>
+                <input
+                  type="text"
+                  required
+                  value={obClass}
+                  onChange={(e) => setObClass(e.target.value)}
+                  placeholder="Class / section"
+                  className="mt-1 w-full rounded-lg border-2 border-ink bg-white px-3 py-2 text-sm font-bold"
+                />
+              </div>
+            </div>
+            <div className="grid grid-cols-2 gap-3">
+              <div>
+                <label className="text-xs font-bold uppercase tracking-wider text-muted">
+                  Branch
+                </label>
+                <input
+                  type="text"
+                  value={obBranch}
+                  onChange={(e) => setObBranch(e.target.value)}
+                  placeholder="Branch"
+                  className="mt-1 w-full rounded-lg border-2 border-ink bg-white px-3 py-2 text-sm font-bold uppercase"
+                />
+              </div>
+              <div>
+                <label className="text-xs font-bold uppercase tracking-wider text-muted">
+                  Semester
+                </label>
+                <input
+                  type="number"
+                  min={1}
+                  max={12}
+                  required
+                  value={obSem}
+                  onChange={(e) => setObSem(e.target.value)}
+                  placeholder="e.g. 3"
+                  className="mt-1 w-full rounded-lg border-2 border-ink bg-white px-3 py-2 text-sm font-bold"
+                />
+              </div>
+            </div>
+            <div className="flex gap-2 pt-1">
+              <button
+                type="submit"
+                disabled={obSaving}
+                className="ink-btn flex-1 bg-mint py-2.5 text-sm font-extrabold text-mint-deep disabled:opacity-60"
+              >
+                {obSaving ? 'Saving...' : 'Continue to Dashboard'}
+              </button>
+              <button
+                type="button"
+                onClick={handleLogout}
+                className="ink-btn bg-white px-4 py-2.5 text-xs font-bold text-ink"
+              >
+                Sign Out
+              </button>
+            </div>
+          </form>
+        </div>
+      </div>
+    );
   }
 
   if (dataError) {

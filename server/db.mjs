@@ -49,6 +49,8 @@ export function initDatabase(customDbPath) {
       branch TEXT NOT NULL DEFAULT '',
       semester INTEGER NOT NULL DEFAULT 1,
       target_percent INTEGER NOT NULL DEFAULT 75,
+      google_sub TEXT,
+      auth_provider TEXT NOT NULL DEFAULT 'password',
       created_at INTEGER NOT NULL
     );
 
@@ -116,6 +118,16 @@ export function initDatabase(customDbPath) {
     CREATE INDEX IF NOT EXISTS idx_logs_user ON attendance_logs(user_id);
     CREATE INDEX IF NOT EXISTS idx_holidays_user ON holidays(user_id);
   `);
+
+  // Non-destructive migration for Google OAuth columns on existing SQLite DBs
+  const userCols = db.prepare('PRAGMA table_info(users)').all();
+  if (userCols.length > 0 && !userCols.some((c) => c.name === 'google_sub')) {
+    db.exec("ALTER TABLE users ADD COLUMN google_sub TEXT;");
+    db.exec("ALTER TABLE users ADD COLUMN auth_provider TEXT NOT NULL DEFAULT 'password';");
+  }
+  db.exec(
+    'CREATE UNIQUE INDEX IF NOT EXISTS idx_users_google_sub ON users(google_sub) WHERE google_sub IS NOT NULL;'
+  );
 
   // Non-destructive migration for existing SQLite DBs created before day-wise timings
   const ttCols = db.prepare('PRAGMA table_info(timetable_entries)').all();

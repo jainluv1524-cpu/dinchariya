@@ -1,8 +1,24 @@
-import React, { useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import { Lock, LogIn, ShieldCheck, UserPlus, AlertCircle } from 'lucide-react';
 import { api, ApiError } from '../api/client';
 import { AuthUser } from '../types';
 import { BrandLogo } from './BrandLogo';
+
+declare global {
+  interface Window {
+    google?: {
+      accounts: {
+        id: {
+          initialize: (opts: {
+            client_id: string;
+            callback: (res: { credential?: string }) => void;
+          }) => void;
+          renderButton: (el: HTMLElement, opts: Record<string, unknown>) => void;
+        };
+      };
+    };
+  }
+}
 
 interface AuthGateProps {
   onAuthenticated: (user: AuthUser) => void;
@@ -10,6 +26,9 @@ interface AuthGateProps {
 
 export const AuthGate: React.FC<AuthGateProps> = ({ onAuthenticated }) => {
   const [mode, setMode] = useState<'login' | 'register'>('login');
+  const [googleClientId, setGoogleClientId] = useState('');
+  const [googleReady, setGoogleReady] = useState(false);
+  const googleBtnRef = useRef<HTMLDivElement>(null);
 
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
@@ -21,6 +40,59 @@ export const AuthGate: React.FC<AuthGateProps> = ({ onAuthenticated }) => {
 
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
+
+  useEffect(() => {
+    api
+      .authConfig()
+      .then((res) => setGoogleClientId(res.googleClientId || ''))
+      .catch(() => {});
+  }, []);
+
+  useEffect(() => {
+    if (!googleClientId || !googleBtnRef.current) return;
+
+    let attempts = 0;
+    const timer = window.setInterval(() => {
+      attempts += 1;
+      if (window.google?.accounts?.id && googleBtnRef.current) {
+        window.clearInterval(timer);
+        window.google.accounts.id.initialize({
+          client_id: googleClientId,
+          callback: async (response) => {
+            if (!response.credential) {
+              setError('Google sign-in did not return a credential.');
+              return;
+            }
+            setError(null);
+            setSubmitting(true);
+            try {
+              const res = await api.loginWithGoogle(response.credential);
+              onAuthenticated(res.user);
+            } catch (err) {
+              setError(
+                err instanceof ApiError ? err.message : 'Google sign-in failed.'
+              );
+            } finally {
+              setSubmitting(false);
+            }
+          },
+        });
+        googleBtnRef.current.innerHTML = '';
+        window.google.accounts.id.renderButton(googleBtnRef.current, {
+          theme: 'outline',
+          size: 'large',
+          width: Math.min(340, Math.max(240, googleBtnRef.current.parentElement?.clientWidth || 320)),
+          text: mode === 'register' ? 'signup_with' : 'signin_with',
+          shape: 'rectangular',
+        });
+        setGoogleReady(true);
+      } else if (attempts > 30) {
+        window.clearInterval(timer);
+      }
+    }, 200);
+
+    return () => window.clearInterval(timer);
+  }, [googleClientId, mode, onAuthenticated]);
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -240,6 +312,24 @@ export const AuthGate: React.FC<AuthGateProps> = ({ onAuthenticated }) => {
               )}
             </button>
           </form>
+
+          {googleClientId && (
+            <div className="mt-4">
+              <div className="flex items-center gap-3 text-[11px] font-bold uppercase tracking-wider text-muted">
+                <div className="h-px flex-1 bg-ink/20" />
+                <span>or</span>
+                <div className="h-px flex-1 bg-ink/20" />
+              </div>
+              <div className="mt-3 flex min-h-[44px] items-center justify-center">
+                <div ref={googleBtnRef} />
+                {!googleReady && (
+                  <span className="text-xs font-semibold text-muted">
+                    Loading Google Sign-In...
+                  </span>
+                )}
+              </div>
+            </div>
+          )}
 
           <div className="mt-4 flex items-center gap-2 rounded-lg border border-dashed border-ink/25 bg-[#f9f7eb] px-3 py-2 text-[11px] font-semibold text-muted">
             <ShieldCheck className="h-4 w-4 shrink-0 text-mint-deep" />

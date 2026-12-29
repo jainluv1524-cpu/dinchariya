@@ -1,6 +1,7 @@
 import crypto from 'node:crypto';
 import { neon } from '@neondatabase/serverless';
 import {
+  GOOGLE_OAUTH_SENTINEL,
   SESSION_COOKIE_NAME,
   buildClearSessionCookie,
   buildSessionCookie,
@@ -14,6 +15,7 @@ import {
   isValidEmail,
   parseCookies,
   sanitizeEmail,
+  verifyGoogleIdToken,
   verifyPassword,
 } from '../server/auth.mjs';
 
@@ -58,9 +60,14 @@ async function ensureSchema(sql) {
           branch TEXT NOT NULL DEFAULT '',
           semester INTEGER NOT NULL DEFAULT 1,
           target_percent INTEGER NOT NULL DEFAULT 75,
+          google_sub TEXT,
+          auth_provider TEXT NOT NULL DEFAULT 'password',
           created_at BIGINT NOT NULL
         )
       `;
+      await sql`ALTER TABLE users ADD COLUMN IF NOT EXISTS google_sub TEXT`;
+      await sql`ALTER TABLE users ADD COLUMN IF NOT EXISTS auth_provider TEXT NOT NULL DEFAULT 'password'`;
+      await sql`CREATE UNIQUE INDEX IF NOT EXISTS idx_users_google_sub ON users(google_sub) WHERE google_sub IS NOT NULL`;
       await sql`
         CREATE TABLE IF NOT EXISTS sessions (
           id TEXT PRIMARY KEY,
@@ -209,13 +216,17 @@ function formatUserRow(u) {
     branch: u.branch,
     semester: Number(u.semester),
     targetPercent: Number(u.target_percent),
+    authProvider: u.auth_provider || 'password',
+    hasPassword: u.password_hash !== GOOGLE_OAUTH_SENTINEL,
+    needsOnboarding: !u.roll_number || !u.class_name,
     createdAt: Number(u.created_at),
   };
 }
 
 async function getSanitizedUser(sql, userId) {
   const rows = await sql`
-    SELECT id, email, full_name, roll_number, class_name, branch, semester, target_percent, created_at
+    SELECT id, email, password_hash, full_name, roll_number, class_name, branch, semester,
+           target_percent, auth_provider, created_at
     FROM users WHERE id = ${userId}
   `;
   return formatUserRow(rows[0]);
@@ -335,6 +346,73 @@ export default async function handler(req, res) {
 
     if (method === 'GET' && pathname === '/api/health') {
       return sendJson(res, 200, { ok: true, service: 'dinchariya-vercel-neon' });
+    }
+
+    if (method === 'GET' && pathname === '/api/auth/config') {
+      return sendJson(res, 200, {
+        googleClientId: process.env.GOOGLE_CLIENT_ID || '',
+      });
+    }
+
+    if (method === 'POST' && pathname === '/api/auth/google') {
+      const gLimit = checkRateLimit(`google:${getClientIp(req)}`, 15, 60 * 1000);
+      if (!gLimit.allowed) {
+        return sendJson(
+          res,
+          429,
+          { error: `Too many sign-in attempts. Please wait ${gLimit.retryAfterSec}s.` },
+          { 'Retry-After': String(gLimit.retryAfterSec) }
+        );
+      }
+
+      const clientId = process.env.GOOGLE_CLIENT_ID || '';
+      const body = await readJsonBody(req);
+      let profile;
+      try {
+        profile = await verifyGoogleIdToken(body.credential, clientId);
+      } catch (err) {
+        return sendJson(res, err.status || 401, { error: err.message });
+      }
+
+      const bySub = await sql`SELECT id FROM users WHERE google_sub = ${profile.sub}`;
+      let userId = bySub[0]?.id;
+
+      if (!userId) {
+        const byEmail = await sql`SELECT id, google_sub FROM users WHERE email = ${profile.email}`;
+        if (byEmail[0]) {
+          if (byEmail[0].google_sub && byEmail[0].google_sub !== profile.sub) {
+            return sendJson(res, 409, {
+              error: 'This email is already linked to a different Google account.',
+            });
+          }
+          await sql`UPDATE users SET google_sub = ${profile.sub} WHERE id = ${byEmail[0].id}`;
+          userId = byEmail[0].id;
+        } else {
+          userId = newId('usr-stu');
+          await sql`
+            INSERT INTO users
+              (id, email, password_hash, full_name, roll_number, class_name, branch, semester,
+               target_percent, google_sub, auth_provider, created_at)
+            VALUES (
+              ${userId}, ${profile.email}, ${GOOGLE_OAUTH_SENTINEL}, ${profile.name},
+              '', '', '', 1, 75, ${profile.sub}, 'google', ${Date.now()}
+            )
+          `;
+        }
+      }
+
+      const rawToken = generateSessionToken();
+      await sql`
+        INSERT INTO sessions (id, user_id, expires_at, created_at)
+        VALUES (${hashSessionToken(rawToken)}, ${userId}, ${getSessionExpiry()}, ${Date.now()})
+      `;
+
+      return sendJson(
+        res,
+        200,
+        { user: await getSanitizedUser(sql, userId) },
+        { 'Set-Cookie': buildSessionCookie(rawToken) }
+      );
     }
 
     // ================================================================
@@ -997,7 +1075,12 @@ export default async function handler(req, res) {
         const body = await readJsonBody(req);
         const password = String(body.password ?? '');
         const rows = await sql`SELECT password_hash FROM users WHERE id = ${userId}`;
-        if (!rows[0] || !verifyPassword(password, rows[0].password_hash)) {
+        if (!rows[0]) return sendJson(res, 404, { error: 'User not found.' });
+        if (rows[0].password_hash === GOOGLE_OAUTH_SENTINEL) {
+          if (String(body.confirmText ?? '').trim().toUpperCase() !== 'DELETE') {
+            return sendJson(res, 400, { error: 'Type DELETE to confirm account deletion.' });
+          }
+        } else if (!verifyPassword(password, rows[0].password_hash)) {
           return sendJson(res, 401, { error: 'Password is incorrect. Account was not deleted.' });
         }
         await sql`DELETE FROM users WHERE id = ${userId}`;

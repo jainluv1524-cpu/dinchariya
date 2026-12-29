@@ -4,6 +4,7 @@ import path from 'node:path';
 import { fileURLToPath, URL } from 'node:url';
 import { initDatabase, newId } from './db.mjs';
 import {
+  GOOGLE_OAUTH_SENTINEL,
   SESSION_COOKIE_NAME,
   buildClearSessionCookie,
   buildSessionCookie,
@@ -17,6 +18,7 @@ import {
   isValidEmail,
   parseCookies,
   sanitizeEmail,
+  verifyGoogleIdToken,
   verifyPassword,
 } from './auth.mjs';
 
@@ -154,11 +156,13 @@ export function createAppServer({ dbPath } = {}) {
   function getSanitizedUser(userId) {
     const u = db
       .prepare(
-        `SELECT id, email, full_name, roll_number, class_name, branch, semester, target_percent, created_at
+        `SELECT id, email, password_hash, full_name, roll_number, class_name, branch, semester,
+                target_percent, auth_provider, created_at
          FROM users WHERE id = ?`
       )
       .get(userId);
     if (!u) return null;
+    const hasPassword = u.password_hash !== GOOGLE_OAUTH_SENTINEL;
     return {
       id: u.id,
       email: u.email,
@@ -168,6 +172,9 @@ export function createAppServer({ dbPath } = {}) {
       branch: u.branch,
       semester: u.semester,
       targetPercent: u.target_percent,
+      authProvider: u.auth_provider || 'password',
+      hasPassword,
+      needsOnboarding: !u.roll_number || !u.class_name,
       createdAt: u.created_at,
     };
   }
@@ -299,6 +306,77 @@ export function createAppServer({ dbPath } = {}) {
     try {
       if (method === 'GET' && pathname === '/api/health') {
         return sendJson(res, 200, { ok: true, service: 'dinchariya-student-api' });
+      }
+
+      if (method === 'GET' && pathname === '/api/auth/config') {
+        return sendJson(res, 200, {
+          googleClientId: process.env.GOOGLE_CLIENT_ID || '',
+        });
+      }
+
+      // Google Sign-In / Sign-Up (verified server-side!)
+      if (method === 'POST' && pathname === '/api/auth/google') {
+        const gLimit = checkRateLimit(`google:${getClientIp(req)}`, 15, 60 * 1000);
+        if (!gLimit.allowed) {
+          return sendJson(
+            res,
+            429,
+            { error: `Too many sign-in attempts. Please wait ${gLimit.retryAfterSec}s.` },
+            { 'Retry-After': String(gLimit.retryAfterSec) }
+          );
+        }
+
+        const clientId = process.env.GOOGLE_CLIENT_ID || '';
+        const body = await readJsonBody(req);
+        let profile;
+        try {
+          profile = await verifyGoogleIdToken(body.credential, clientId);
+        } catch (err) {
+          return sendJson(res, err.status || 401, { error: err.message });
+        }
+
+        let userRow = db
+          .prepare('SELECT id FROM users WHERE google_sub = ?')
+          .get(profile.sub);
+
+        if (!userRow) {
+          const byEmail = db
+            .prepare('SELECT id, google_sub FROM users WHERE email = ?')
+            .get(profile.email);
+          if (byEmail) {
+            if (byEmail.google_sub && byEmail.google_sub !== profile.sub) {
+              return sendJson(res, 409, {
+                error: 'This email is already linked to a different Google account.',
+              });
+            }
+            db.prepare('UPDATE users SET google_sub = ? WHERE id = ?').run(
+              profile.sub,
+              byEmail.id
+            );
+            userRow = { id: byEmail.id };
+          } else {
+            const userId = newId('usr-stu');
+            db.prepare(
+              `INSERT INTO users
+                (id, email, password_hash, full_name, roll_number, class_name, branch, semester,
+                 target_percent, google_sub, auth_provider, created_at)
+               VALUES (?, ?, ?, ?, '', '', '', 1, 75, ?, 'google', ?)`
+            ).run(userId, profile.email, GOOGLE_OAUTH_SENTINEL, profile.name, profile.sub, Date.now());
+            userRow = { id: userId };
+          }
+        }
+
+        const rawToken = generateSessionToken();
+        db.prepare(
+          'INSERT INTO sessions (id, user_id, expires_at, created_at) VALUES (?, ?, ?, ?)'
+        ).run(hashSessionToken(rawToken), userRow.id, getSessionExpiry(), Date.now());
+
+        return sendJson(
+          res,
+          200,
+          { user: getSanitizedUser(userRow.id) },
+          { 'Set-Cookie': buildSessionCookie(rawToken) }
+        );
       }
 
       // ================================================================
@@ -1016,7 +1094,12 @@ export function createAppServer({ dbPath } = {}) {
           const userRow = db
             .prepare('SELECT password_hash FROM users WHERE id = ?')
             .get(userId);
-          if (!userRow || !verifyPassword(password, userRow.password_hash)) {
+          if (!userRow) return sendJson(res, 404, { error: 'User not found.' });
+          if (userRow.password_hash === GOOGLE_OAUTH_SENTINEL) {
+            if (String(body.confirmText ?? '').trim().toUpperCase() !== 'DELETE') {
+              return sendJson(res, 400, { error: 'Type DELETE to confirm account deletion.' });
+            }
+          } else if (!verifyPassword(password, userRow.password_hash)) {
             return sendJson(res, 401, { error: 'Password is incorrect. Account was not deleted.' });
           }
           db.prepare('DELETE FROM users WHERE id = ?').run(userId);

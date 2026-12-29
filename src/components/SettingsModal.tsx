@@ -29,7 +29,7 @@ interface SettingsModalProps {
   }) => void;
   onStartEmpty: () => void;
   onChangePassword?: (currentPassword: string, newPassword: string) => Promise<void>;
-  onDeleteAccount?: (password: string) => Promise<void>;
+  onDeleteAccount?: (payload: { password?: string; confirmText?: string }) => Promise<void>;
 }
 
 export const SettingsModal: React.FC<SettingsModalProps> = ({
@@ -309,7 +309,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
             />
           </div>
 
-          {onChangePassword && (
+          {onChangePassword && user.hasPassword !== false && (
             <form
               onSubmit={async (e) => {
                 e.preventDefault();
@@ -452,7 +452,11 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                     setDelErr(null);
                     setDelBusy(true);
                     try {
-                      await onDeleteAccount(delPwd);
+                      if (user.hasPassword === false) {
+                        await onDeleteAccount({ confirmText: delPwd });
+                      } else {
+                        await onDeleteAccount({ password: delPwd });
+                      }
                     } catch (err) {
                       setDelErr(err instanceof Error ? err.message : 'Could not delete account.');
                     } finally {
@@ -462,14 +466,16 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                   className="space-y-2 rounded-lg border-2 border-coral-deep bg-coral-soft p-3 text-xs"
                 >
                   <p className="font-bold text-coral-deep">
-                    Enter your password to permanently delete your account and all records:
+                    {user.hasPassword === false
+                      ? 'Type DELETE to permanently delete your Google-linked account and all records:'
+                      : 'Enter your password to permanently delete your account and all records:'}
                   </p>
                   <input
-                    type="password"
+                    type={user.hasPassword === false ? 'text' : 'password'}
                     required
                     value={delPwd}
                     onChange={(e) => setDelPwd(e.target.value)}
-                    placeholder="Confirm password"
+                    placeholder={user.hasPassword === false ? 'Type DELETE' : 'Confirm password'}
                     className="w-full rounded-lg border-2 border-ink bg-white px-2.5 py-1.5 text-xs font-semibold"
                   />
                   {delErr && <p className="font-bold text-coral-deep">{delErr}</p>}

@@ -265,8 +265,10 @@ export function calculateWeeklySummary(params: {
       continue;
     }
     for (const e of dayEntries) {
-      nextWeekCountBySub.set(e.subjectId, (nextWeekCountBySub.get(e.subjectId) ?? 0) + 1);
-      nextWeekTotalClasses += 1;
+      const sub = subjects.find((x) => x.id === e.subjectId);
+      const w = Math.max(1, sub?.weight ?? 1);
+      nextWeekCountBySub.set(e.subjectId, (nextWeekCountBySub.get(e.subjectId) ?? 0) + w);
+      nextWeekTotalClasses += w;
     }
   }
 
@@ -278,16 +280,17 @@ export function calculateWeeklySummary(params: {
 
   for (const log of logs) {
     if (log.date < weekStartISO || log.date > weekEndISO) continue;
+    const u = Math.max(1, log.units ?? 1);
     const bucket = weekLogsBySub.get(log.subjectId) ?? { p: 0, a: 0, c: 0 };
     if (log.status === 'present') {
-      bucket.p += 1;
-      attendedThisWeek += 1;
+      bucket.p += u;
+      attendedThisWeek += u;
     } else if (log.status === 'absent') {
-      bucket.a += 1;
-      absentThisWeek += 1;
+      bucket.a += u;
+      absentThisWeek += u;
     } else {
-      bucket.c += 1;
-      cancelledThisWeek += 1;
+      bucket.c += u;
+      cancelledThisWeek += u;
     }
     weekLogsBySub.set(log.subjectId, bucket);
   }
@@ -491,13 +494,16 @@ export function simulateTrip(params: {
             return entry.subjectId === subjectFilterId;
           });
 
-    const effectiveMissed = isUserExcluded ? 0 : dayEntries.length;
+    const weightBySub = new Map(subjects.map((s) => [s.id, Math.max(1, s.weight ?? 1)]));
+    const weightedUnits = dayEntries.reduce((sum, e) => sum + (weightBySub.get(e.subjectId) ?? 1), 0);
+    const effectiveMissed = isUserExcluded ? 0 : weightedUnits;
     runningTotal += effectiveMissed;
     totalMissed += effectiveMissed;
 
     if (!isUserExcluded) {
       for (const e of dayEntries) {
-        missedBySubject.set(e.subjectId, (missedBySubject.get(e.subjectId) ?? 0) + 1);
+        const w = weightBySub.get(e.subjectId) ?? 1;
+        missedBySubject.set(e.subjectId, (missedBySubject.get(e.subjectId) ?? 0) + w);
       }
     }
 
@@ -549,5 +555,147 @@ export function simulateTrip(params: {
     endPct: calcPercentage(startTotals.present, runningTotal),
     totalMissed,
     subjectImpacts,
+  };
+}
+
+export function calculateMedicalOdTotals(
+  subjects: Subject[],
+  logs: AttendanceLog[]
+): {
+  excusedBySubject: Map<string, number>;
+  totalExcused: number;
+  adjustedPresent: number;
+  rawTotal: number;
+  adjustedPct: number;
+  rawPct: number;
+} {
+  const excusedBySubject = new Map<string, number>();
+  let totalExcused = 0;
+
+  for (const log of logs) {
+    if (log.status === 'absent' && (log.reason === 'medical' || log.reason === 'od')) {
+      const units = Math.max(1, log.units ?? 1);
+      excusedBySubject.set(log.subjectId, (excusedBySubject.get(log.subjectId) ?? 0) + units);
+      totalExcused += units;
+    }
+  }
+
+  const overall = getOverallTotals(subjects);
+  const adjustedPresent = Math.min(overall.total, overall.present + totalExcused);
+  return {
+    excusedBySubject,
+    totalExcused,
+    adjustedPresent,
+    rawTotal: overall.total,
+    adjustedPct: calcPercentage(adjustedPresent, overall.total),
+    rawPct: calcPercentage(overall.present, overall.total),
+  };
+}
+
+export interface ExamSubjectEligibility {
+  subject: Subject;
+  targetPct: number;
+  currentPct: number;
+  remainingUnits: number;
+  maxFinalPct: number;
+  canReachTarget: boolean;
+  mustAttendUnits: number;
+  skipsLeftUnits: number;
+}
+
+export function calculateExamEligibility(params: {
+  endDate: string;
+  subjects: Subject[];
+  timetable: TimetableEntry[];
+  holidays?: { date: string; label: string }[];
+  includeSaturday: boolean;
+  defaultTargetPercent: number;
+  todayISO?: string;
+}): {
+  endDate: string;
+  workingDaysLeft: number;
+  holidaysExcluded: number;
+  totalRemainingUnits: number;
+  overallMaxFinalPct: number;
+  overallCanReach: boolean;
+  overallSkipsLeft: number;
+  subjects: ExamSubjectEligibility[];
+} {
+  const { endDate, subjects, timetable, holidays = [], includeSaturday, defaultTargetPercent } = params;
+  const todayISO = params.todayISO ?? getTodayISO();
+  const holidaySet = new Set(holidays.map((h) => h.date));
+  const weightBySub = new Map(subjects.map((s) => [s.id, Math.max(1, s.weight ?? 1)]));
+
+  const remBySub = new Map<string, number>();
+  let workingDaysLeft = 0;
+  let holidaysExcluded = 0;
+  let totalRemainingUnits = 0;
+
+  let cursor = addDaysISO(todayISO, 1);
+  let guard = 0;
+  while (cursor <= endDate && guard < 240) {
+    const dow = getDayOfWeekFromISO(cursor);
+    if (dow && (dow !== 'Sat' || includeSaturday)) {
+      if (holidaySet.has(cursor)) {
+        holidaysExcluded += 1;
+      } else {
+        const dayEntries = timetable.filter((e) => e.day === dow);
+        if (dayEntries.length > 0) workingDaysLeft += 1;
+        for (const e of dayEntries) {
+          const w = weightBySub.get(e.subjectId) ?? 1;
+          remBySub.set(e.subjectId, (remBySub.get(e.subjectId) ?? 0) + w);
+          totalRemainingUnits += w;
+        }
+      }
+    }
+    cursor = addDaysISO(cursor, 1);
+    guard += 1;
+  }
+
+  const rows: ExamSubjectEligibility[] = subjects.map((subject) => {
+    const targetPct = Math.min(99, Math.max(1, subject.targetOverride ?? defaultTargetPercent));
+    const t = targetPct / 100;
+    const rem = remBySub.get(subject.id) ?? 0;
+    const finalTotal = subject.total + rem;
+    const maxFinalPresent = subject.present + rem;
+    const currentPct = calcPercentage(subject.present, subject.total);
+    const maxFinalPct = calcPercentage(maxFinalPresent, finalTotal);
+    const canReachTarget = finalTotal === 0 || maxFinalPresent / finalTotal + 1e-9 >= t;
+    const mustAttendUnits =
+      finalTotal === 0 ? 0 : Math.max(0, Math.ceil(t * finalTotal - subject.present - 1e-9));
+    const skipsLeftUnits = canReachTarget ? Math.max(0, rem - mustAttendUnits) : 0;
+
+    return {
+      subject,
+      targetPct,
+      currentPct,
+      remainingUnits: rem,
+      maxFinalPct,
+      canReachTarget,
+      mustAttendUnits,
+      skipsLeftUnits,
+    };
+  });
+
+  const overall = getOverallTotals(subjects);
+  const overallFinalTotal = overall.total + totalRemainingUnits;
+  const overallMaxPresent = overall.present + totalRemainingUnits;
+  const tOverall = Math.min(99, Math.max(1, defaultTargetPercent)) / 100;
+  const overallCanReach =
+    overallFinalTotal === 0 || overallMaxPresent / overallFinalTotal + 1e-9 >= tOverall;
+  const overallMustAttend =
+    overallFinalTotal === 0
+      ? 0
+      : Math.max(0, Math.ceil(tOverall * overallFinalTotal - overall.present - 1e-9));
+
+  return {
+    endDate,
+    workingDaysLeft,
+    holidaysExcluded,
+    totalRemainingUnits,
+    overallMaxFinalPct: calcPercentage(overallMaxPresent, overallFinalTotal),
+    overallCanReach,
+    overallSkipsLeft: overallCanReach ? Math.max(0, totalRemainingUnits - overallMustAttend) : 0,
+    subjects: rows.sort((a, b) => Number(a.canReachTarget) - Number(b.canReachTarget) || a.maxFinalPct - b.maxFinalPct),
   };
 }

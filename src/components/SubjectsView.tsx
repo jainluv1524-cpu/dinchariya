@@ -3,6 +3,7 @@ import {
   Check,
   Download,
   Edit3,
+  FileText,
   Minus,
   Plus,
   Trash2,
@@ -10,18 +11,22 @@ import {
   TrendingUp,
   TrendingDown,
 } from 'lucide-react';
-import { Subject, SubjectColor } from '../types';
+import { AttendanceLog, AuthUser, Subject, SubjectColor } from '../types';
 import {
   COLOR_STYLES,
   calcPercentage,
   calculateBunkVerdict,
+  calculateMedicalOdTotals,
   formatPct,
 } from '../utils/attendance';
 import { downloadAttendanceCSV } from '../utils/csvExport';
+import { printAttendanceReportPDF } from '../utils/pdfReport';
 import { TargetCriteriaButton } from './TargetCriteriaButton';
 
 interface SubjectsViewProps {
   subjects: Subject[];
+  logs?: AttendanceLog[];
+  user?: AuthUser | null;
   targetPercent: number;
   readOnly?: boolean;
   onChangeTarget: (nextTarget: number) => void;
@@ -42,6 +47,8 @@ const COLOR_OPTIONS: SubjectColor[] = [
 
 export const SubjectsView: React.FC<SubjectsViewProps> = ({
   subjects,
+  logs = [],
+  user,
   targetPercent,
   readOnly = false,
   onChangeTarget,
@@ -62,7 +69,10 @@ export const SubjectsView: React.FC<SubjectsViewProps> = ({
   const [present, setPresent] = useState(0);
   const [total, setTotal] = useState(0);
   const [customTarget, setCustomTarget] = useState('');
+  const [weight, setWeight] = useState(1);
   const [formError, setFormError] = useState<string | null>(null);
+
+  const medOd = useMemo(() => calculateMedicalOdTotals(subjects, logs), [subjects, logs]);
 
   const summary = useMemo(() => {
     let safe = 0;
@@ -89,6 +99,7 @@ export const SubjectsView: React.FC<SubjectsViewProps> = ({
     setPresent(0);
     setTotal(0);
     setCustomTarget('');
+    setWeight(1);
     setFormError(null);
     setModalOpen(true);
   };
@@ -102,6 +113,7 @@ export const SubjectsView: React.FC<SubjectsViewProps> = ({
     setPresent(s.present);
     setTotal(s.total);
     setCustomTarget(s.targetOverride ? String(s.targetOverride) : '');
+    setWeight(Math.max(1, s.weight ?? 1));
     setFormError(null);
     setModalOpen(true);
   };
@@ -140,6 +152,7 @@ export const SubjectsView: React.FC<SubjectsViewProps> = ({
         present: safePresent,
         total: safeTotal,
         targetOverride: parsedTarget,
+        weight: Math.min(4, Math.max(1, weight)),
       });
     } else {
       onAddSubject({
@@ -150,6 +163,7 @@ export const SubjectsView: React.FC<SubjectsViewProps> = ({
         present: safePresent,
         total: safeTotal,
         targetOverride: parsedTarget,
+        weight: Math.min(4, Math.max(1, weight)),
       });
     }
     setModalOpen(false);
@@ -186,15 +200,26 @@ export const SubjectsView: React.FC<SubjectsViewProps> = ({
               align="left"
             />
             {subjects.length > 0 && (
-              <button
-                type="button"
-                onClick={() => downloadAttendanceCSV(subjects, targetPercent)}
-                className="ink-btn inline-flex items-center gap-1.5 bg-white px-3 py-2 text-xs font-extrabold text-ink"
-                title="Download CSV attendance report"
-              >
-                <Download className="h-4 w-4" />
-                CSV
-              </button>
+              <>
+                <button
+                  type="button"
+                  onClick={() => downloadAttendanceCSV(subjects, targetPercent)}
+                  className="ink-btn inline-flex items-center gap-1.5 bg-white px-3 py-2 text-xs font-extrabold text-ink"
+                  title="Download CSV attendance report"
+                >
+                  <Download className="h-4 w-4" />
+                  CSV
+                </button>
+                <button
+                  type="button"
+                  onClick={() => printAttendanceReportPDF({ user, subjects, logs, targetPercent })}
+                  className="ink-btn inline-flex items-center gap-1.5 bg-sky px-3 py-2 text-xs font-extrabold text-sky-deep"
+                  title="Print or save PDF attendance report"
+                >
+                  <FileText className="h-4 w-4" />
+                  PDF
+                </button>
+              </>
             )}
             <button
               type="button"
@@ -280,8 +305,21 @@ export const SubjectsView: React.FC<SubjectsViewProps> = ({
                           {subject.name}
                         </h3>
                         <p className="text-[11px] font-semibold text-muted">
-                          {subject.type} · Target {target}%
+                          {subject.type}
+                          {(subject.weight ?? 1) > 1 ? ` · ${subject.weight}x units` : ''}
+                          {` · Target ${target}%`}
                           {subject.targetOverride ? ' (custom)' : ''}
+                          {(medOd.excusedBySubject.get(subject.id) ?? 0) > 0
+                            ? ` · With Med/OD: ${formatPct(
+                                calcPercentage(
+                                  Math.min(
+                                    subject.total,
+                                    subject.present + (medOd.excusedBySubject.get(subject.id) ?? 0)
+                                  ),
+                                  subject.total
+                                )
+                              )}`
+                            : ''}
                         </p>
                       </div>
                     </div>
@@ -542,13 +580,13 @@ export const SubjectsView: React.FC<SubjectsViewProps> = ({
                 </div>
               </div>
 
-              <div className="grid grid-cols-2 gap-3">
+              <div className="grid grid-cols-3 gap-3">
                 <div>
                   <label className="text-xs font-bold uppercase text-muted">Type</label>
                   <select
                     value={type}
                     onChange={(e) => setType(e.target.value as Subject['type'])}
-                    className="mt-1 w-full rounded-lg border-2 border-ink bg-white px-3 py-2 text-sm font-bold"
+                    className="mt-1 w-full rounded-lg border-2 border-ink bg-white px-2.5 py-2 text-sm font-bold"
                   >
                     <option value="Lecture">Lecture</option>
                     <option value="Lab">Lab</option>
@@ -556,8 +594,22 @@ export const SubjectsView: React.FC<SubjectsViewProps> = ({
                   </select>
                 </div>
                 <div>
+                  <label className="text-xs font-bold uppercase text-muted">Units</label>
+                  <select
+                    value={weight}
+                    onChange={(e) => setWeight(Number(e.target.value) || 1)}
+                    className="mt-1 w-full rounded-lg border-2 border-ink bg-white px-2.5 py-2 text-sm font-bold"
+                    title="How many attendance units each class counts for (e.g. 2x for a 2-hour lab)"
+                  >
+                    <option value={1}>1x</option>
+                    <option value={2}>2x Lab</option>
+                    <option value={3}>3x Lab</option>
+                    <option value={4}>4x</option>
+                  </select>
+                </div>
+                <div>
                   <label className="text-xs font-bold uppercase text-muted">
-                    Custom Target (%)
+                    Target %
                   </label>
                   <input
                     type="number"
@@ -565,8 +617,8 @@ export const SubjectsView: React.FC<SubjectsViewProps> = ({
                     max={99}
                     value={customTarget}
                     onChange={(e) => setCustomTarget(e.target.value)}
-                    placeholder={`${targetPercent} (default)`}
-                    className="mt-1 w-full rounded-lg border-2 border-ink bg-white px-3 py-2 text-sm font-bold"
+                    placeholder={`${targetPercent}`}
+                    className="mt-1 w-full rounded-lg border-2 border-ink bg-white px-2.5 py-2 text-sm font-bold"
                   />
                 </div>
               </div>

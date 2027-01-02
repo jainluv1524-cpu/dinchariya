@@ -9,11 +9,13 @@ import {
   VALID_STATUSES,
   VALID_SUBJECT_TYPES,
   clampTargetPercent,
+  clampWeight,
   formatTimeLabel,
   generateShareCode,
   matchPath,
   normalizeShareCode,
   runGeminiTimetableOcr,
+  sanitizeReason,
 } from './shared.mjs';
 import {
   GOOGLE_OAUTH_SENTINEL,
@@ -221,13 +223,15 @@ function getDbRateLimit(bucketKey, maxAttempts, windowMs) {
       .prepare(
         `SELECT id, code, name, type, color,
                 present_count AS present, total_count AS total,
-                target_override AS targetOverride
+                target_override AS targetOverride,
+                weight
          FROM subjects WHERE user_id = ? ORDER BY code ASC`
       )
       .all(userId)
       .map((s) => ({
         ...s,
         targetOverride: s.targetOverride ?? undefined,
+        weight: clampWeight(s.weight, 1),
       }));
 
     const timeSlots = db
@@ -249,11 +253,16 @@ function getDbRateLimit(bucketKey, maxAttempts, windowMs) {
     const logs = db
       .prepare(
         `SELECT id, date, slot_id AS slotId, subject_id AS subjectId,
-                status, note, timestamp
+                status, note, reason, units, timestamp
          FROM attendance_logs WHERE user_id = ?
          ORDER BY timestamp DESC LIMIT 500`
       )
-      .all(userId);
+      .all(userId)
+      .map((l) => ({
+        ...l,
+        reason: l.reason ?? undefined,
+        units: clampWeight(l.units, 1),
+      }));
 
     const holidays = db
       .prepare(
@@ -624,13 +633,15 @@ function getDbRateLimit(bucketKey, maxAttempts, windowMs) {
               ? Math.min(99, Math.max(1, Math.round(Number(body.targetOverride))))
               : null;
 
+          const weight = clampWeight(body.weight, 1);
+
           if (!code) return sendJson(res, 400, { error: 'Subject code is required.' });
 
           const id = newId('sub');
           db.prepare(
-            `INSERT INTO subjects (id, user_id, code, name, type, color, present_count, total_count, target_override)
-             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`
-          ).run(id, userId, code, name || code, type, color, present, total, targetOverride);
+            `INSERT INTO subjects (id, user_id, code, name, type, color, present_count, total_count, target_override, weight)
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+          ).run(id, userId, code, name || code, type, color, present, total, targetOverride, weight);
 
           return sendJson(res, 201, {
             subject: {
@@ -642,6 +653,7 @@ function getDbRateLimit(bucketKey, maxAttempts, windowMs) {
               present,
               total,
               targetOverride: targetOverride ?? undefined,
+              weight,
             },
           });
         }
@@ -678,11 +690,13 @@ function getDbRateLimit(bucketKey, maxAttempts, windowMs) {
                 ? null
                 : Math.min(99, Math.max(1, Math.round(Number(body.targetOverride))));
 
+          const weight = body.weight !== undefined ? clampWeight(body.weight, 1) : clampWeight(existing.weight, 1);
+
           db.prepare(
             `UPDATE subjects
-             SET code = ?, name = ?, type = ?, color = ?, present_count = ?, total_count = ?, target_override = ?
+             SET code = ?, name = ?, type = ?, color = ?, present_count = ?, total_count = ?, target_override = ?, weight = ?
              WHERE id = ? AND user_id = ?`
-          ).run(code, name, type, color, present, total, targetOverride, subMatch.subjectId, userId);
+          ).run(code, name, type, color, present, total, targetOverride, weight, subMatch.subjectId, userId);
 
           return sendJson(res, 200, {
             subject: {
@@ -694,6 +708,7 @@ function getDbRateLimit(bucketKey, maxAttempts, windowMs) {
               present,
               total,
               targetOverride: targetOverride ?? undefined,
+              weight,
             },
           });
         }
@@ -721,11 +736,14 @@ function getDbRateLimit(bucketKey, maxAttempts, windowMs) {
           }
 
           const subject = db
-            .prepare('SELECT id, present_count, total_count FROM subjects WHERE id = ? AND user_id = ?')
+            .prepare('SELECT id, present_count, total_count, weight FROM subjects WHERE id = ? AND user_id = ?')
             .get(subjectId, userId);
           if (!subject) {
             return sendJson(res, 403, { error: 'Forbidden: subject does not belong to your account.' });
           }
+
+          const units = clampWeight(subject.weight, 1);
+          const reason = status === 'absent' ? sanitizeReason(body.reason) : null;
 
           const existing = slotId.startsWith('extra-')
             ? null
@@ -737,31 +755,32 @@ function getDbRateLimit(bucketKey, maxAttempts, windowMs) {
           db.exec('BEGIN');
           try {
             if (existing) {
+              const prevUnits = clampWeight(existing.units, 1);
               if (existing.status === 'present') {
                 db.prepare(
-                  'UPDATE subjects SET present_count = MAX(0, present_count - 1), total_count = MAX(0, total_count - 1) WHERE id = ? AND user_id = ?'
-                ).run(existing.subject_id, userId);
+                  'UPDATE subjects SET present_count = MAX(0, present_count - ?), total_count = MAX(0, total_count - ?) WHERE id = ? AND user_id = ?'
+                ).run(prevUnits, prevUnits, existing.subject_id, userId);
               } else if (existing.status === 'absent') {
                 db.prepare(
-                  'UPDATE subjects SET total_count = MAX(0, total_count - 1) WHERE id = ? AND user_id = ?'
-                ).run(existing.subject_id, userId);
+                  'UPDATE subjects SET total_count = MAX(0, total_count - ?) WHERE id = ? AND user_id = ?'
+                ).run(prevUnits, existing.subject_id, userId);
               }
               db.prepare('DELETE FROM attendance_logs WHERE id = ? AND user_id = ?').run(existing.id, userId);
             }
 
             if (status === 'present') {
               db.prepare(
-                'UPDATE subjects SET present_count = present_count + 1, total_count = total_count + 1 WHERE id = ? AND user_id = ?'
-              ).run(subjectId, userId);
+                'UPDATE subjects SET present_count = present_count + ?, total_count = total_count + ? WHERE id = ? AND user_id = ?'
+              ).run(units, units, subjectId, userId);
             } else if (status === 'absent') {
               db.prepare(
-                'UPDATE subjects SET total_count = total_count + 1 WHERE id = ? AND user_id = ?'
-              ).run(subjectId, userId);
+                'UPDATE subjects SET total_count = total_count + ? WHERE id = ? AND user_id = ?'
+              ).run(units, subjectId, userId);
             }
 
             db.prepare(
-              'INSERT INTO attendance_logs (id, user_id, subject_id, date, slot_id, status, note, timestamp) VALUES (?, ?, ?, ?, ?, ?, ?, ?)'
-            ).run(logId, userId, subjectId, date, slotId, status, body.note ? String(body.note).slice(0, 120) : null, Date.now());
+              'INSERT INTO attendance_logs (id, user_id, subject_id, date, slot_id, status, note, reason, units, timestamp) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)'
+            ).run(logId, userId, subjectId, date, slotId, status, body.note ? String(body.note).slice(0, 120) : null, reason, units, Date.now());
 
             db.exec('COMMIT');
           } catch (err) {
@@ -790,10 +809,11 @@ function getDbRateLimit(bucketKey, maxAttempts, windowMs) {
             const slotId = String(raw?.slotId ?? '');
             if (!subjectId || !slotId || seenSlots.has(slotId)) continue;
             seenSlots.add(slotId);
-            if (!db.prepare('SELECT 1 FROM subjects WHERE id = ? AND user_id = ?').get(subjectId, userId)) {
+            const subRow = db.prepare('SELECT id, weight FROM subjects WHERE id = ? AND user_id = ?').get(subjectId, userId);
+            if (!subRow) {
               return sendJson(res, 403, { error: 'Forbidden: subject does not belong to your account.' });
             }
-            cleanEntries.push({ subjectId, slotId });
+            cleanEntries.push({ subjectId, slotId, units: clampWeight(subRow.weight, 1) });
           }
           if (cleanEntries.length === 0) {
             return sendJson(res, 400, { error: 'No valid class entries provided.' });
@@ -802,36 +822,37 @@ function getDbRateLimit(bucketKey, maxAttempts, windowMs) {
           const now = Date.now();
           db.exec('BEGIN');
           try {
-            for (const { subjectId, slotId } of cleanEntries) {
+            for (const { subjectId, slotId, units } of cleanEntries) {
               const existing = db
                 .prepare('SELECT * FROM attendance_logs WHERE user_id = ? AND date = ? AND slot_id = ?')
                 .get(userId, date, slotId);
               if (existing) {
+                const prevUnits = clampWeight(existing.units, 1);
                 if (existing.status === 'present') {
                   db.prepare(
-                    'UPDATE subjects SET present_count = MAX(0, present_count - 1), total_count = MAX(0, total_count - 1) WHERE id = ? AND user_id = ?'
-                  ).run(existing.subject_id, userId);
+                    'UPDATE subjects SET present_count = MAX(0, present_count - ?), total_count = MAX(0, total_count - ?) WHERE id = ? AND user_id = ?'
+                  ).run(prevUnits, prevUnits, existing.subject_id, userId);
                 } else if (existing.status === 'absent') {
                   db.prepare(
-                    'UPDATE subjects SET total_count = MAX(0, total_count - 1) WHERE id = ? AND user_id = ?'
-                  ).run(existing.subject_id, userId);
+                    'UPDATE subjects SET total_count = MAX(0, total_count - ?) WHERE id = ? AND user_id = ?'
+                  ).run(prevUnits, existing.subject_id, userId);
                 }
                 db.prepare('DELETE FROM attendance_logs WHERE id = ? AND user_id = ?').run(existing.id, userId);
               }
 
               if (status === 'present') {
                 db.prepare(
-                  'UPDATE subjects SET present_count = present_count + 1, total_count = total_count + 1 WHERE id = ? AND user_id = ?'
-                ).run(subjectId, userId);
+                  'UPDATE subjects SET present_count = present_count + ?, total_count = total_count + ? WHERE id = ? AND user_id = ?'
+                ).run(units, units, subjectId, userId);
               } else if (status === 'absent') {
                 db.prepare(
-                  'UPDATE subjects SET total_count = total_count + 1 WHERE id = ? AND user_id = ?'
-                ).run(subjectId, userId);
+                  'UPDATE subjects SET total_count = total_count + ? WHERE id = ? AND user_id = ?'
+                ).run(units, subjectId, userId);
               }
 
               db.prepare(
-                'INSERT INTO attendance_logs (id, user_id, subject_id, date, slot_id, status, note, timestamp) VALUES (?, ?, ?, ?, ?, ?, ?, ?)'
-              ).run(newId('log'), userId, subjectId, date, slotId, status, null, now);
+                'INSERT INTO attendance_logs (id, user_id, subject_id, date, slot_id, status, note, reason, units, timestamp) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)'
+              ).run(newId('log'), userId, subjectId, date, slotId, status, null, null, units, now);
             }
             db.exec('COMMIT');
           } catch (err) {
@@ -862,14 +883,15 @@ function getDbRateLimit(bucketKey, maxAttempts, windowMs) {
             db.exec('BEGIN');
             try {
               for (const existing of dayLogs) {
+                const prevUnits = clampWeight(existing.units, 1);
                 if (existing.status === 'present') {
                   db.prepare(
-                    'UPDATE subjects SET present_count = MAX(0, present_count - 1), total_count = MAX(0, total_count - 1) WHERE id = ? AND user_id = ?'
-                  ).run(existing.subject_id, userId);
+                    'UPDATE subjects SET present_count = MAX(0, present_count - ?), total_count = MAX(0, total_count - ?) WHERE id = ? AND user_id = ?'
+                  ).run(prevUnits, prevUnits, existing.subject_id, userId);
                 } else if (existing.status === 'absent') {
                   db.prepare(
-                    'UPDATE subjects SET total_count = MAX(0, total_count - 1) WHERE id = ? AND user_id = ?'
-                  ).run(existing.subject_id, userId);
+                    'UPDATE subjects SET total_count = MAX(0, total_count - ?) WHERE id = ? AND user_id = ?'
+                  ).run(prevUnits, existing.subject_id, userId);
                 }
                 db.prepare('DELETE FROM attendance_logs WHERE id = ? AND user_id = ?').run(existing.id, userId);
               }
@@ -894,14 +916,15 @@ function getDbRateLimit(bucketKey, maxAttempts, windowMs) {
 
           db.exec('BEGIN');
           try {
+            const prevUnits = clampWeight(existing.units, 1);
             if (existing.status === 'present') {
               db.prepare(
-                'UPDATE subjects SET present_count = MAX(0, present_count - 1), total_count = MAX(0, total_count - 1) WHERE id = ? AND user_id = ?'
-              ).run(existing.subject_id, userId);
+                'UPDATE subjects SET present_count = MAX(0, present_count - ?), total_count = MAX(0, total_count - ?) WHERE id = ? AND user_id = ?'
+              ).run(prevUnits, prevUnits, existing.subject_id, userId);
             } else if (existing.status === 'absent') {
               db.prepare(
-                'UPDATE subjects SET total_count = MAX(0, total_count - 1) WHERE id = ? AND user_id = ?'
-              ).run(existing.subject_id, userId);
+                'UPDATE subjects SET total_count = MAX(0, total_count - ?) WHERE id = ? AND user_id = ?'
+              ).run(prevUnits, existing.subject_id, userId);
             }
             db.prepare('DELETE FROM attendance_logs WHERE id = ? AND user_id = ?').run(existing.id, userId);
             db.exec('COMMIT');

@@ -1,6 +1,7 @@
 import React, { useMemo, useState } from 'react';
 import { Check, ChevronLeft, ChevronRight, RotateCcw, CalendarCheck2, X } from 'lucide-react';
 import {
+  AbsenceReason,
   AttendanceLog,
   AttendanceStatus,
   Holiday,
@@ -25,6 +26,7 @@ interface AttendanceCalendarProps {
     slotId: string;
     date: string;
     status: AttendanceStatus;
+    reason?: AbsenceReason | null;
   }) => void;
   onUndoLog: (logId: string) => void;
   onMarkDayBulk: (
@@ -448,6 +450,47 @@ export const AttendanceCalendar: React.FC<AttendanceCalendarProps> = ({
                         </button>
                       )}
                     </div>
+
+                    {log?.status === 'absent' && (
+                      <div className="flex w-full flex-wrap items-center gap-1.5 border-t border-dashed border-ink/15 pt-2">
+                        <span className="text-[10px] font-bold uppercase tracking-wider text-muted">
+                          Tag:
+                        </span>
+                        {(
+                          [
+                            { id: 'medical', label: 'Medical' },
+                            { id: 'od', label: 'OD / Event' },
+                            { id: 'personal', label: 'Personal' },
+                          ] as { id: AbsenceReason; label: string }[]
+                        ).map((opt) => {
+                          const active = log.reason === opt.id;
+                          return (
+                            <button
+                              key={opt.id}
+                              type="button"
+                              onClick={() =>
+                                onMarkClass({
+                                  subjectId: sub.id,
+                                  slotId: entry.slotId,
+                                  date: selectedDate,
+                                  status: 'absent',
+                                  reason: active ? null : opt.id,
+                                })
+                              }
+                              className={`rounded-md border px-2 py-0.5 text-[10px] font-extrabold transition-colors ${
+                                active
+                                  ? opt.id === 'personal'
+                                    ? 'border-ink bg-ink text-white'
+                                    : 'border-sky-deep bg-sky text-sky-deep'
+                                  : 'border-ink/25 bg-white text-muted hover:border-ink hover:text-ink'
+                              }`}
+                            >
+                              {opt.label}
+                            </button>
+                          );
+                        })}
+                      </div>
+                    )}
                   </div>
                 );
               })}

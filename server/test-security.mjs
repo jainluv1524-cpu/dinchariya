@@ -425,6 +425,54 @@ async function runTests() {
       assert.equal((await req(baseUrl, `/api/shared-timetable/${code}`, { cookie: cookieA })).status, 404);
     });
 
+    await test('Weighted Lab (2x) and Medical/OD reason tagging calculate & undo exact units', async () => {
+      const labRes = await req(baseUrl, '/api/me/subjects', {
+        method: 'POST',
+        cookie: cookieB,
+        body: { code: 'MLAB', name: 'Mech Lab', type: 'Lab', color: 'coral', present: 0, total: 0, weight: 2 },
+      });
+      assert.equal(labRes.status, 201);
+      assert.equal(labRes.json.subject.weight, 2);
+      const labId = labRes.json.subject.id;
+
+      // Mark Present -> adds +2/+2
+      const mp = await req(baseUrl, '/api/me/attendance', {
+        method: 'POST',
+        cookie: cookieB,
+        body: { subjectId: labId, slotId: 'lab-1', date: '2026-12-26', status: 'present' },
+      });
+      assert.equal(mp.status, 200);
+      let lab = mp.json.subjects.find((s) => s.id === labId);
+      assert.equal(lab.present, 2);
+      assert.equal(lab.total, 2);
+
+      // Re-mark as Absent with Medical reason -> reverses -2/-2, adds +0/+2
+      const ma = await req(baseUrl, '/api/me/attendance', {
+        method: 'POST',
+        cookie: cookieB,
+        body: { subjectId: labId, slotId: 'lab-1', date: '2026-12-26', status: 'absent', reason: 'medical' },
+      });
+      assert.equal(ma.status, 200);
+      lab = ma.json.subjects.find((s) => s.id === labId);
+      assert.equal(lab.present, 0);
+      assert.equal(lab.total, 2);
+      const log = ma.json.logs.find((l) => l.id === ma.json.logId);
+      assert.equal(log.reason, 'medical');
+      assert.equal(log.units, 2);
+
+      // Undo -> reverts -0/-2 back to 0/0 and delete lab so B's original state stays clean
+      const undone = await req(baseUrl, `/api/me/attendance/${ma.json.logId}`, {
+        method: 'DELETE',
+        cookie: cookieB,
+      });
+      assert.equal(undone.status, 200);
+      lab = undone.json.subjects.find((s) => s.id === labId);
+      assert.equal(lab.present, 0);
+      assert.equal(lab.total, 0);
+
+      await req(baseUrl, `/api/me/subjects/${labId}`, { method: 'DELETE', cookie: cookieB });
+    });
+
     await test('Student B data remains completely untouched after Student A attacks', async () => {
       const dash = await req(baseUrl, '/api/me/dashboard', { cookie: cookieB });
       assert.equal(dash.status, 200);

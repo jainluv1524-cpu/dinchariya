@@ -2,6 +2,19 @@ export const VALID_STATUSES = new Set(['present', 'absent', 'cancelled']);
 export const VALID_COLORS = new Set(['sky', 'peach', 'mint', 'lavender', 'coral', 'highlight']);
 export const VALID_SUBJECT_TYPES = new Set(['Lecture', 'Lab', 'Tutorial']);
 export const VALID_DAYS = new Set(['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat']);
+export const VALID_REASONS = new Set(['medical', 'od', 'personal']);
+
+export function clampWeight(value, fallback = 1) {
+  const num = Number(value);
+  if (!Number.isFinite(num)) return fallback;
+  return Math.min(4, Math.max(1, Math.round(num)));
+}
+
+export function sanitizeReason(value) {
+  if (value === null || value === undefined || value === '') return null;
+  const clean = String(value).trim().toLowerCase();
+  return VALID_REASONS.has(clean) ? clean : null;
+}
 
 export const GEMINI_OCR_MODELS = [
   'gemini-3.5-flash-lite',

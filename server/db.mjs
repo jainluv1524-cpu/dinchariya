@@ -70,7 +70,8 @@ export function initDatabase(customDbPath) {
       color TEXT NOT NULL DEFAULT 'sky',
       present_count INTEGER NOT NULL DEFAULT 0,
       total_count INTEGER NOT NULL DEFAULT 0,
-      target_override INTEGER
+      target_override INTEGER,
+      weight INTEGER NOT NULL DEFAULT 1
     );
 
     CREATE TABLE IF NOT EXISTS time_slots (
@@ -100,6 +101,8 @@ export function initDatabase(customDbPath) {
       slot_id TEXT NOT NULL,
       status TEXT NOT NULL CHECK (status IN ('present', 'absent', 'cancelled')),
       note TEXT,
+      reason TEXT,
+      units INTEGER NOT NULL DEFAULT 1,
       timestamp INTEGER NOT NULL
     );
 
@@ -184,6 +187,19 @@ export function initDatabase(customDbPath) {
       CREATE INDEX IF NOT EXISTS idx_timetable_user ON timetable_entries(user_id);
     `);
     db.exec('PRAGMA foreign_keys = ON;');
+  }
+
+  // Non-destructive migration for subject weight & attendance reason/units
+  const subCols = db.prepare('PRAGMA table_info(subjects)').all();
+  if (subCols.length > 0 && !subCols.some((c) => c.name === 'weight')) {
+    db.exec('ALTER TABLE subjects ADD COLUMN weight INTEGER NOT NULL DEFAULT 1;');
+  }
+  const logCols = db.prepare('PRAGMA table_info(attendance_logs)').all();
+  if (logCols.length > 0 && !logCols.some((c) => c.name === 'reason')) {
+    db.exec('ALTER TABLE attendance_logs ADD COLUMN reason TEXT;');
+  }
+  if (logCols.length > 0 && !logCols.some((c) => c.name === 'units')) {
+    db.exec('ALTER TABLE attendance_logs ADD COLUMN units INTEGER NOT NULL DEFAULT 1;');
   }
 
   return db;

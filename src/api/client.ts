@@ -1,4 +1,5 @@
 import {
+  AbsenceReason,
   AttendanceStatus,
   AuthUser,
   DayOfWeek,
@@ -115,6 +116,8 @@ export const api = {
     slotId: string;
     date: string;
     status: AttendanceStatus;
+    reason?: AbsenceReason | null;
+    note?: string | null;
   }) =>
     request<StudentDashboardResponse & { logId: string }>('/api/me/attendance', {
       method: 'POST',

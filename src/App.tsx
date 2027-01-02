@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
-import { Lock, RotateCcw, ShieldAlert, Smartphone, X } from 'lucide-react';
+import { Lock, RotateCcw, ShieldAlert, Smartphone, WifiOff, X } from 'lucide-react';
 import {
+  AbsenceReason,
   AppState,
   AttendanceStatus,
   AuthUser,
@@ -11,6 +12,14 @@ import {
   TimeSlot,
   TimetableEntry,
 } from './types';
+import {
+  clearUserOfflineData,
+  enqueueAttendanceMark,
+  getQueuedMarks,
+  loadCachedDashboard,
+  saveCachedDashboard,
+  setQueuedMarks,
+} from './utils/offlineStore';
 import { api, ApiError } from './api/client';
 import { calculateBunkVerdict } from './utils/attendance';
 import { Header } from './components/Header';
@@ -43,6 +52,10 @@ export function App() {
   const [authLoading, setAuthLoading] = useState(true);
   const [dashboard, setDashboard] = useState<StudentDashboardResponse | null>(null);
   const [dataError, setDataError] = useState<{ status?: number; message: string } | null>(null);
+  const [isOffline, setIsOffline] = useState(() =>
+    typeof navigator !== 'undefined' ? !navigator.onLine : false
+  );
+  const [queuedCount, setQueuedCount] = useState(0);
 
   const [activeTab, setActiveTab] = useState<TabId>('today');
   const [settingsOpen, setSettingsOpen] = useState(false);
@@ -116,10 +129,22 @@ export function App() {
 
       setDashboard(res);
       setAuthUser(res.user);
+      saveCachedDashboard(res.user.id, res);
+      setQueuedCount(getQueuedMarks(res.user.id).length);
+      setIsOffline(false);
     } catch (err) {
       if (err instanceof ApiError && err.status === 401) {
+        clearUserOfflineData(user.id);
         setAuthUser(null);
         setDashboard(null);
+        return;
+      }
+      // Offline / weak-signal fallback: load this user's own cached dashboard
+      const cached = loadCachedDashboard(user.id);
+      if (cached && !(err instanceof ApiError && err.status >= 400 && err.status < 500)) {
+        setDashboard(cached);
+        setQueuedCount(getQueuedMarks(user.id).length);
+        setIsOffline(true);
         return;
       }
       setDataError({
@@ -175,8 +200,11 @@ export function App() {
     } catch {
       // Clear local state regardless
     }
+    if (authUser) clearUserOfflineData(authUser.id);
     setAuthUser(null);
     setDashboard(null);
+    setQueuedCount(0);
+    setIsOffline(false);
     setDataError(null);
     setSettingsOpen(false);
     setShareOpen(false);
@@ -195,30 +223,108 @@ export function App() {
     showToast(err instanceof ApiError ? err.message : 'Something went wrong.');
   };
 
-  // Attendance marking & undo (persisted to student's private SQLite rows)
+  const flushOfflineQueue = useCallback(async (userId: string) => {
+    const queue = getQueuedMarks(userId);
+    if (queue.length === 0) return;
+    let latestDash: StudentDashboardResponse | null = null;
+    const remaining = [];
+    for (const item of queue) {
+      try {
+        latestDash = await api.markAttendance({
+          subjectId: item.subjectId,
+          slotId: item.slotId,
+          date: item.date,
+          status: item.status,
+          reason: item.reason,
+          note: item.note,
+        });
+      } catch (err) {
+        if (err instanceof ApiError && err.status >= 400 && err.status < 500) {
+          continue; // drop invalid/stale item
+        }
+        remaining.push(item);
+      }
+    }
+    setQueuedMarks(userId, remaining);
+    setQueuedCount(remaining.length);
+    if (latestDash) {
+      setDashboard(latestDash);
+      saveCachedDashboard(userId, latestDash);
+      setIsOffline(false);
+      showToast(`Synced ${queue.length - remaining.length} offline mark(s)`);
+    }
+  }, [showToast]);
+
+  useEffect(() => {
+    const onOnline = () => {
+      setIsOffline(false);
+      if (authUser) flushOfflineQueue(authUser.id);
+    };
+    const onOffline = () => setIsOffline(true);
+    window.addEventListener('online', onOnline);
+    window.addEventListener('offline', onOffline);
+    return () => {
+      window.removeEventListener('online', onOnline);
+      window.removeEventListener('offline', onOffline);
+    };
+  }, [authUser, flushOfflineQueue]);
+
+  useEffect(() => {
+    if (authUser && dashboard) {
+      saveCachedDashboard(authUser.id, dashboard);
+    }
+  }, [authUser, dashboard]);
+
+  // Attendance marking & undo (persisted to student's private SQLite/Postgres rows, with offline queue!)
   const handleMarkClass = async ({
     subjectId,
     slotId,
     date,
     status,
+    reason,
+    note,
   }: {
     subjectId: string;
     slotId: string;
     date: string;
     status: AttendanceStatus;
+    reason?: AbsenceReason | null;
+    note?: string | null;
   }) => {
     try {
-      const res = await api.markAttendance({ subjectId, slotId, date, status });
+      const res = await api.markAttendance({ subjectId, slotId, date, status, reason, note });
       setDashboard(res);
+      setIsOffline(false);
       const code = res.subjects.find((s) => s.id === subjectId)?.code ?? 'Class';
       const label =
         status === 'present'
           ? 'Present'
           : status === 'absent'
-            ? 'Absent'
+            ? reason === 'medical'
+              ? 'Absent (Medical)'
+              : reason === 'od'
+                ? 'Absent (OD)'
+                : reason === 'personal'
+                  ? 'Absent (Personal)'
+                  : 'Absent'
             : 'Cancelled';
       showToast(`${code} marked ${label}`, res.logId);
     } catch (err) {
+      // Queue mutation offline if network error (never queue 4xx auth/validation errors!)
+      if (authUser && (!(err instanceof ApiError) || err.status >= 500 || err.status === 0)) {
+        const nextQueue = enqueueAttendanceMark(authUser.id, {
+          subjectId,
+          slotId,
+          date,
+          status,
+          reason,
+          note,
+        });
+        setQueuedCount(nextQueue.length);
+        setIsOffline(true);
+        showToast('Saved offline — will sync when online');
+        return;
+      }
       refreshAfterError(err);
     }
   };
@@ -471,8 +577,11 @@ export function App() {
 
   const handleDeleteAccount = async (payload: { password?: string; confirmText?: string }) => {
     await api.deleteAccount(payload);
+    if (authUser) clearUserOfflineData(authUser.id);
     setAuthUser(null);
     setDashboard(null);
+    setQueuedCount(0);
+    setIsOffline(false);
     setSettingsOpen(false);
     setShareOpen(false);
     window.history.replaceState({}, '', '/');
@@ -715,6 +824,25 @@ export function App() {
       />
 
       <main className="relative z-10 mx-auto w-full max-w-5xl flex-1 px-3.5 pt-5 sm:px-6 sm:pt-8">
+        {(isOffline || queuedCount > 0) && (
+          <div className="mb-4 flex flex-wrap items-center justify-between gap-2 rounded-xl border-2 border-ink bg-[#fdf8d7] px-3.5 py-2 text-xs font-bold text-amber-900 shadow-ink-sm">
+            <span className="inline-flex items-center gap-2">
+              <WifiOff className="h-4 w-4 shrink-0" />
+              {isOffline
+                ? `Offline mode — showing saved copy${queuedCount > 0 ? ` (${queuedCount} pending sync)` : ''}`
+                : `${queuedCount} pending attendance update(s) ready to sync`}
+            </span>
+            {queuedCount > 0 && authUser && (
+              <button
+                type="button"
+                onClick={() => flushOfflineQueue(authUser.id)}
+                className="ink-btn bg-white px-2.5 py-1 text-[11px] font-extrabold text-ink"
+              >
+                Sync now
+              </button>
+            )}
+          </div>
+        )}
         {activeTab === 'today' && (
           <TodayDashboard
             subjects={state.subjects}
@@ -738,6 +866,8 @@ export function App() {
         {activeTab === 'subjects' && (
           <SubjectsView
             subjects={state.subjects}
+            logs={state.logs}
+            user={authUser}
             targetPercent={state.settings.targetPercent}
             onChangeTarget={handleChangeTarget}
             onAddSubject={handleAddSubject}

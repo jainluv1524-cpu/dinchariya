@@ -14,6 +14,7 @@ import {
   ArrowRight,
 } from 'lucide-react';
 import {
+  AbsenceReason,
   AttendanceLog,
   AttendanceStatus,
   AuthUser,
@@ -28,13 +29,16 @@ import {
   COLOR_STYLES,
   DAY_FULL,
   DAYS,
+  addDaysISO,
   calcPercentage,
   calculateBunkVerdict,
+  calculateMedicalOdTotals,
   calculateStreak,
   formatDateShort,
   formatPct,
   formatTime12h,
   getCurrentDayOrMon,
+  getDayOfWeekFromISO,
   getOverallTotals,
   getTodayISO,
 } from '../utils/attendance';
@@ -56,6 +60,7 @@ interface TodayDashboardProps {
     slotId: string;
     date: string;
     status: AttendanceStatus;
+    reason?: AbsenceReason | null;
   }) => void;
   onUndoLog: (logId: string) => void;
   onMarkDayBulk: (
@@ -116,6 +121,32 @@ export const TodayDashboard: React.FC<TodayDashboardProps> = ({
     [overall, targetPercent]
   );
   const streakDays = useMemo(() => calculateStreak(logs), [logs]);
+  const medOd = useMemo(() => calculateMedicalOdTotals(subjects, logs), [subjects, logs]);
+
+  // "Don't Miss Tomorrow" priority strip (lowest-% class tomorrow, skipping Sundays/holidays)
+  const tomorrowPriority = useMemo(() => {
+    const tomorrowISO = addDaysISO(todayISO, 1);
+    const tomorrowDow = getDayOfWeekFromISO(tomorrowISO);
+    if (!tomorrowDow) return null;
+    if (holidays.some((h) => h.date === tomorrowISO)) return null;
+
+    const entries = timetable
+      .filter((e) => e.day === tomorrowDow)
+      .map((e) => {
+        const sub = subjectMap.get(e.subjectId);
+        if (!sub) return null;
+        const pct = calcPercentage(sub.present, sub.total);
+        const w = Math.max(1, sub.weight ?? 1);
+        const dropPct = calcPercentage(sub.present, sub.total + w);
+        const target = sub.targetOverride ?? targetPercent;
+        const atRisk = sub.total > 0 && (pct < target || dropPct < target);
+        return { entry: e, subject: sub, pct, dropPct, target, atRisk, weight: w };
+      })
+      .filter((x): x is NonNullable<typeof x> => Boolean(x))
+      .sort((a, b) => a.pct - b.pct);
+
+    return entries[0] ?? null;
+  }, [todayISO, holidays, timetable, subjectMap, targetPercent]);
 
   // Determine which subjects are at or below target
   const dangerSubjects = useMemo(
@@ -514,6 +545,7 @@ export const TodayDashboard: React.FC<TodayDashboardProps> = ({
             <span className="font-semibold text-muted">
               {subjects.length} subjects
               {streakDays > 0 ? ` · ${streakDays}-day streak` : ''}
+              {medOd.totalExcused > 0 ? ` · Med/OD: ${formatPct(medOd.adjustedPct)}` : ''}
             </span>
             <button
               type="button"
@@ -525,6 +557,44 @@ export const TodayDashboard: React.FC<TodayDashboardProps> = ({
           </div>
         </section>
       </div>
+
+      {/* Don't Miss Tomorrow Priority Strip */}
+      {tomorrowPriority && (
+        <section
+          className={`flex flex-wrap items-center justify-between gap-2 rounded-xl border-2 border-ink px-4 py-2.5 text-xs shadow-ink-sm ${
+            tomorrowPriority.atRisk ? 'bg-[#fdf8d7]' : 'bg-mint-soft'
+          }`}
+        >
+          <div className="flex min-w-0 items-center gap-2">
+            <Clock
+              className={`h-4 w-4 shrink-0 ${
+                tomorrowPriority.atRisk ? 'text-amber-700' : 'text-mint-deep'
+              }`}
+            />
+            <span className="font-semibold text-ink">
+              {tomorrowPriority.atRisk ? (
+                <>
+                  <strong>Don&apos;t miss tomorrow:</strong> {tomorrowPriority.subject.code} (
+                  {formatPct(tomorrowPriority.pct)})
+                  {tomorrowPriority.entry.start ? ` at ${formatTime12h(tomorrowPriority.entry.start)}` : ''} — skipping drops it to{' '}
+                  <strong className="text-coral-deep">{formatPct(tomorrowPriority.dropPct)}</strong>
+                </>
+              ) : (
+                <>
+                  <strong>Tomorrow looks safe:</strong> lowest class is {tomorrowPriority.subject.code} (
+                  {formatPct(tomorrowPriority.pct)})
+                  {tomorrowPriority.entry.start ? ` at ${formatTime12h(tomorrowPriority.entry.start)}` : ''}
+                </>
+              )}
+            </span>
+          </div>
+          {tomorrowPriority.weight > 1 && (
+            <span className="shrink-0 rounded border border-ink bg-highlight px-1.5 py-0.5 text-[10px] font-extrabold text-ink">
+              {tomorrowPriority.weight}x units
+            </span>
+          )}
+        </section>
+      )}
 
       {/* 74% Squad Alert Banner (only shown if any subject is in danger/borderline) */}
       {dangerSubjects.length > 0 && (

@@ -4,6 +4,8 @@ export type DayOfWeek = 'Mon' | 'Tue' | 'Wed' | 'Thu' | 'Fri' | 'Sat';
 
 export type AttendanceStatus = 'present' | 'absent' | 'cancelled';
 
+export type AbsenceReason = 'medical' | 'od' | 'personal';
+
 export interface AuthUser {
   id: string;
   email: string;
@@ -28,6 +30,7 @@ export interface Subject {
   present: number;
   total: number;
   targetOverride?: number;
+  weight?: number;
 }
 
 export interface TimeSlot {
@@ -54,6 +57,8 @@ export interface AttendanceLog {
   subjectId: string;
   status: AttendanceStatus;
   note?: string | null;
+  reason?: AbsenceReason;
+  units?: number;
   timestamp: number;
 }
 

@@ -24,11 +24,13 @@ import {
   VALID_STATUSES,
   VALID_SUBJECT_TYPES,
   clampTargetPercent,
+  clampWeight,
   formatTimeLabel,
   generateShareCode,
   matchPath,
   normalizeShareCode,
   runGeminiTimetableOcr,
+  sanitizeReason,
 } from '../server/shared.mjs';
 
 let schemaReadyPromise = null;
@@ -107,9 +109,11 @@ async function ensureSchema(sql) {
           color TEXT NOT NULL DEFAULT 'sky',
           present_count INTEGER NOT NULL DEFAULT 0,
           total_count INTEGER NOT NULL DEFAULT 0,
-          target_override INTEGER
+          target_override INTEGER,
+          weight INTEGER NOT NULL DEFAULT 1
         )
       `;
+      await sql`ALTER TABLE subjects ADD COLUMN IF NOT EXISTS weight INTEGER NOT NULL DEFAULT 1`;
       await sql`
         CREATE TABLE IF NOT EXISTS time_slots (
           id TEXT PRIMARY KEY,
@@ -145,9 +149,13 @@ async function ensureSchema(sql) {
           slot_id TEXT NOT NULL,
           status TEXT NOT NULL CHECK (status IN ('present', 'absent', 'cancelled')),
           note TEXT,
+          reason TEXT,
+          units INTEGER NOT NULL DEFAULT 1,
           timestamp BIGINT NOT NULL
         )
       `;
+      await sql`ALTER TABLE attendance_logs ADD COLUMN IF NOT EXISTS reason TEXT`;
+      await sql`ALTER TABLE attendance_logs ADD COLUMN IF NOT EXISTS units INTEGER NOT NULL DEFAULT 1`;
       await sql`
         CREATE TABLE IF NOT EXISTS holidays (
           id TEXT PRIMARY KEY,
@@ -298,7 +306,8 @@ async function buildDashboardPayload(sql, userId) {
     sql`
       SELECT id, code, name, type, color,
              present_count AS present, total_count AS total,
-             target_override AS "targetOverride"
+             target_override AS "targetOverride",
+             weight
       FROM subjects WHERE user_id = ${userId} ORDER BY code ASC
     `,
     sql`
@@ -313,7 +322,7 @@ async function buildDashboardPayload(sql, userId) {
     `,
     sql`
       SELECT id, date, slot_id AS "slotId", subject_id AS "subjectId",
-             status, note, timestamp
+             status, note, reason, units, timestamp
       FROM attendance_logs WHERE user_id = ${userId}
       ORDER BY timestamp DESC LIMIT 500
     `,
@@ -328,6 +337,7 @@ async function buildDashboardPayload(sql, userId) {
       ...s,
       present: Number(s.present),
       total: Number(s.total),
+      weight: clampWeight(s.weight, 1),
       targetOverride: s.targetOverride ?? undefined,
     })),
     timeSlots,
@@ -673,12 +683,14 @@ export default async function handler(req, res) {
             ? Math.min(99, Math.max(1, Math.round(Number(body.targetOverride))))
             : null;
 
+        const weight = clampWeight(body.weight, 1);
+
         if (!code) return sendJson(res, 400, { error: 'Subject code is required.' });
 
         const id = newId('sub');
         await sql`
-          INSERT INTO subjects (id, user_id, code, name, type, color, present_count, total_count, target_override)
-          VALUES (${id}, ${userId}, ${code}, ${name || code}, ${type}, ${color}, ${present}, ${total}, ${targetOverride})
+          INSERT INTO subjects (id, user_id, code, name, type, color, present_count, total_count, target_override, weight)
+          VALUES (${id}, ${userId}, ${code}, ${name || code}, ${type}, ${color}, ${present}, ${total}, ${targetOverride}, ${weight})
         `;
 
         return sendJson(res, 201, {
@@ -691,6 +703,7 @@ export default async function handler(req, res) {
             present,
             total,
             targetOverride: targetOverride ?? undefined,
+            weight,
           },
         });
       }
@@ -727,10 +740,12 @@ export default async function handler(req, res) {
               ? null
               : Math.min(99, Math.max(1, Math.round(Number(body.targetOverride))));
 
+        const weight = body.weight !== undefined ? clampWeight(body.weight, 1) : clampWeight(existing.weight, 1);
+
         await sql`
           UPDATE subjects
           SET code = ${code}, name = ${name}, type = ${type}, color = ${color},
-              present_count = ${present}, total_count = ${total}, target_override = ${targetOverride}
+              present_count = ${present}, total_count = ${total}, target_override = ${targetOverride}, weight = ${weight}
           WHERE id = ${subMatch.subjectId} AND user_id = ${userId}
         `;
 
@@ -744,6 +759,7 @@ export default async function handler(req, res) {
             present,
             total,
             targetOverride: targetOverride ?? undefined,
+            weight,
           },
         });
       }
@@ -769,11 +785,13 @@ export default async function handler(req, res) {
         }
 
         const subRows = await sql`
-          SELECT id FROM subjects WHERE id = ${subjectId} AND user_id = ${userId}
+          SELECT id, weight FROM subjects WHERE id = ${subjectId} AND user_id = ${userId}
         `;
         if (subRows.length === 0) {
           return sendJson(res, 403, { error: 'Forbidden: subject does not belong to your account.' });
         }
+        const units = clampWeight(subRows[0].weight, 1);
+        const reason = status === 'absent' ? sanitizeReason(body.reason) : null;
 
         const existingRows = slotId.startsWith('extra-')
           ? []
@@ -785,16 +803,17 @@ export default async function handler(req, res) {
         const logId = newId('log');
         const tx = [];
         if (existing) {
+          const prevUnits = clampWeight(existing.units, 1);
           if (existing.status === 'present') {
             tx.push(sql`
               UPDATE subjects
-              SET present_count = GREATEST(0, present_count - 1),
-                  total_count = GREATEST(0, total_count - 1)
+              SET present_count = GREATEST(0, present_count - ${prevUnits}),
+                  total_count = GREATEST(0, total_count - ${prevUnits})
               WHERE id = ${existing.subject_id} AND user_id = ${userId}
             `);
           } else if (existing.status === 'absent') {
             tx.push(sql`
-              UPDATE subjects SET total_count = GREATEST(0, total_count - 1)
+              UPDATE subjects SET total_count = GREATEST(0, total_count - ${prevUnits})
               WHERE id = ${existing.subject_id} AND user_id = ${userId}
             `);
           }
@@ -803,21 +822,21 @@ export default async function handler(req, res) {
 
         if (status === 'present') {
           tx.push(sql`
-            UPDATE subjects SET present_count = present_count + 1, total_count = total_count + 1
+            UPDATE subjects SET present_count = present_count + ${units}, total_count = total_count + ${units}
             WHERE id = ${subjectId} AND user_id = ${userId}
           `);
         } else if (status === 'absent') {
           tx.push(sql`
-            UPDATE subjects SET total_count = total_count + 1
+            UPDATE subjects SET total_count = total_count + ${units}
             WHERE id = ${subjectId} AND user_id = ${userId}
           `);
         }
 
         tx.push(sql`
-          INSERT INTO attendance_logs (id, user_id, subject_id, date, slot_id, status, note, timestamp)
+          INSERT INTO attendance_logs (id, user_id, subject_id, date, slot_id, status, note, reason, units, timestamp)
           VALUES (${logId}, ${userId}, ${subjectId}, ${date}, ${slotId}, ${status}, ${
           body.note ? String(body.note).slice(0, 120) : null
-        }, ${Date.now()})
+        }, ${reason}, ${units}, ${Date.now()})
         `);
 
         await sql.transaction(tx);
@@ -836,8 +855,8 @@ export default async function handler(req, res) {
           return sendJson(res, 400, { error: 'Valid date, status, and 1-30 class entries are required.' });
         }
 
-        const ownSubs = await sql`SELECT id FROM subjects WHERE user_id = ${userId}`;
-        const ownSubIds = new Set(ownSubs.map((r) => r.id));
+        const ownSubs = await sql`SELECT id, weight FROM subjects WHERE user_id = ${userId}`;
+        const ownSubWeights = new Map(ownSubs.map((r) => [r.id, clampWeight(r.weight, 1)]));
 
         const cleanEntries = [];
         const seenSlots = new Set();
@@ -846,10 +865,10 @@ export default async function handler(req, res) {
           const slotId = String(raw?.slotId ?? '');
           if (!subjectId || !slotId || seenSlots.has(slotId)) continue;
           seenSlots.add(slotId);
-          if (!ownSubIds.has(subjectId)) {
+          if (!ownSubWeights.has(subjectId)) {
             return sendJson(res, 403, { error: 'Forbidden: subject does not belong to your account.' });
           }
-          cleanEntries.push({ subjectId, slotId });
+          cleanEntries.push({ subjectId, slotId, units: ownSubWeights.get(subjectId) });
         }
         if (cleanEntries.length === 0) {
           return sendJson(res, 400, { error: 'No valid class entries provided.' });
@@ -862,19 +881,20 @@ export default async function handler(req, res) {
 
         const now = Date.now();
         const tx = [];
-        for (const { subjectId, slotId } of cleanEntries) {
+        for (const { subjectId, slotId, units } of cleanEntries) {
           const existing = existingBySlot.get(slotId);
           if (existing) {
+            const prevUnits = clampWeight(existing.units, 1);
             if (existing.status === 'present') {
               tx.push(sql`
                 UPDATE subjects
-                SET present_count = GREATEST(0, present_count - 1),
-                    total_count = GREATEST(0, total_count - 1)
+                SET present_count = GREATEST(0, present_count - ${prevUnits}),
+                    total_count = GREATEST(0, total_count - ${prevUnits})
                 WHERE id = ${existing.subject_id} AND user_id = ${userId}
               `);
             } else if (existing.status === 'absent') {
               tx.push(sql`
-                UPDATE subjects SET total_count = GREATEST(0, total_count - 1)
+                UPDATE subjects SET total_count = GREATEST(0, total_count - ${prevUnits})
                 WHERE id = ${existing.subject_id} AND user_id = ${userId}
               `);
             }
@@ -883,19 +903,19 @@ export default async function handler(req, res) {
 
           if (status === 'present') {
             tx.push(sql`
-              UPDATE subjects SET present_count = present_count + 1, total_count = total_count + 1
+              UPDATE subjects SET present_count = present_count + ${units}, total_count = total_count + ${units}
               WHERE id = ${subjectId} AND user_id = ${userId}
             `);
           } else if (status === 'absent') {
             tx.push(sql`
-              UPDATE subjects SET total_count = total_count + 1
+              UPDATE subjects SET total_count = total_count + ${units}
               WHERE id = ${subjectId} AND user_id = ${userId}
             `);
           }
 
           tx.push(sql`
-            INSERT INTO attendance_logs (id, user_id, subject_id, date, slot_id, status, note, timestamp)
-            VALUES (${newId('log')}, ${userId}, ${subjectId}, ${date}, ${slotId}, ${status}, ${null}, ${now})
+            INSERT INTO attendance_logs (id, user_id, subject_id, date, slot_id, status, note, reason, units, timestamp)
+            VALUES (${newId('log')}, ${userId}, ${subjectId}, ${date}, ${slotId}, ${status}, ${null}, ${null}, ${units}, ${now})
           `);
         }
 
@@ -922,16 +942,17 @@ export default async function handler(req, res) {
         if (dayLogs.length > 0) {
           const tx = [];
           for (const existing of dayLogs) {
+            const prevUnits = clampWeight(existing.units, 1);
             if (existing.status === 'present') {
               tx.push(sql`
                 UPDATE subjects
-                SET present_count = GREATEST(0, present_count - 1),
-                    total_count = GREATEST(0, total_count - 1)
+                SET present_count = GREATEST(0, present_count - ${prevUnits}),
+                    total_count = GREATEST(0, total_count - ${prevUnits})
                 WHERE id = ${existing.subject_id} AND user_id = ${userId}
               `);
             } else if (existing.status === 'absent') {
               tx.push(sql`
-                UPDATE subjects SET total_count = GREATEST(0, total_count - 1)
+                UPDATE subjects SET total_count = GREATEST(0, total_count - ${prevUnits})
                 WHERE id = ${existing.subject_id} AND user_id = ${userId}
               `);
             }
@@ -952,16 +973,17 @@ export default async function handler(req, res) {
         if (!existing) return sendJson(res, 404, { error: 'Attendance log not found in your account.' });
 
         const tx = [];
+        const prevUnits = clampWeight(existing.units, 1);
         if (existing.status === 'present') {
           tx.push(sql`
             UPDATE subjects
-            SET present_count = GREATEST(0, present_count - 1),
-                total_count = GREATEST(0, total_count - 1)
+            SET present_count = GREATEST(0, present_count - ${prevUnits}),
+                total_count = GREATEST(0, total_count - ${prevUnits})
             WHERE id = ${existing.subject_id} AND user_id = ${userId}
           `);
         } else if (existing.status === 'absent') {
           tx.push(sql`
-            UPDATE subjects SET total_count = GREATEST(0, total_count - 1)
+            UPDATE subjects SET total_count = GREATEST(0, total_count - ${prevUnits})
             WHERE id = ${existing.subject_id} AND user_id = ${userId}
           `);
         }

@@ -17,6 +17,7 @@ import {
   simulateTrip,
 } from '../utils/attendance';
 import { TargetCriteriaButton } from './TargetCriteriaButton';
+import { ExamPredictorCard } from './ExamPredictorCard';
 
 interface TripSimulatorViewProps {
   subjects: Subject[];
@@ -49,6 +50,7 @@ export const TripSimulatorView: React.FC<TripSimulatorViewProps> = ({
   const [hoverIdx, setHoverIdx] = useState<number | null>(null);
   const [holDate, setHolDate] = useState('');
   const [holLabel, setHolLabel] = useState('');
+  const [subTab, setSubTab] = useState<'trip' | 'exam'>('trip');
 
   const holidayMap = useMemo(
     () => new Map(holidays.map((h) => [h.date, h.label])),
@@ -187,34 +189,71 @@ export const TripSimulatorView: React.FC<TripSimulatorViewProps> = ({
           </p>
         </div>
 
-        {/* Target + Preset pills */}
+        {/* Mode switcher + Target + Preset pills */}
         <div className="flex flex-wrap items-center gap-1.5">
-          <TargetCriteriaButton
-            targetPercent={targetPercent}
-            onChangeTarget={onChangeTarget}
-            align="left"
-          />
-          {[
-            { label: '2 days', days: 2 },
-            { label: '4 days', days: 4 },
-            { label: '7 days', days: 7 },
-            { label: '10 days', days: 10 },
-          ].map((preset) => (
+          <div className="inline-flex rounded-xl border-2 border-ink bg-note p-0.5 shadow-ink-sm">
             <button
-              key={preset.days}
               type="button"
-              onClick={() => applyPreset(preset.days)}
-              className={`ink-btn px-3 py-1.5 text-xs font-extrabold ${
-                tripDaysCount === preset.days && startDate === today
-                  ? 'bg-highlight text-ink'
-                  : 'bg-white text-ink'
+              onClick={() => setSubTab('trip')}
+              className={`rounded-lg px-3 py-1 text-xs font-extrabold transition-colors ${
+                subTab === 'trip' ? 'bg-highlight text-ink' : 'text-muted hover:text-ink'
               }`}
             >
-              {preset.label}
+              Trip Planner
             </button>
-          ))}
+            <button
+              type="button"
+              onClick={() => setSubTab('exam')}
+              className={`rounded-lg px-3 py-1 text-xs font-extrabold transition-colors ${
+                subTab === 'exam' ? 'bg-highlight text-ink' : 'text-muted hover:text-ink'
+              }`}
+            >
+              Exam Predictor
+            </button>
+          </div>
+          {subTab === 'trip' && (
+            <>
+              <TargetCriteriaButton
+                targetPercent={targetPercent}
+                onChangeTarget={onChangeTarget}
+                align="left"
+              />
+              {[
+                { label: '2 days', days: 2 },
+                { label: '4 days', days: 4 },
+                { label: '7 days', days: 7 },
+                { label: '10 days', days: 10 },
+              ].map((preset) => (
+                <button
+                  key={preset.days}
+                  type="button"
+                  onClick={() => applyPreset(preset.days)}
+                  className={`ink-btn px-3 py-1.5 text-xs font-extrabold ${
+                    tripDaysCount === preset.days && startDate === today
+                      ? 'bg-highlight text-ink'
+                      : 'bg-white text-ink'
+                  }`}
+                >
+                  {preset.label}
+                </button>
+              ))}
+            </>
+          )}
         </div>
       </div>
+
+      {subTab === 'exam' ? (
+        <ExamPredictorCard
+          subjects={subjects}
+          timetable={timetable}
+          holidays={holidays}
+          includeSaturday={includeSaturday}
+          targetPercent={targetPercent}
+          onChangeTarget={onChangeTarget}
+          onToggleSaturday={onToggleSaturday}
+        />
+      ) : (
+        <>
 
       {/* Controls Card */}
       <section className="ink-card p-5">
@@ -727,6 +766,8 @@ export const TripSimulatorView: React.FC<TripSimulatorViewProps> = ({
             </div>
           )}
         </section>
+      )}
+        </>
       )}
     </div>
   );
